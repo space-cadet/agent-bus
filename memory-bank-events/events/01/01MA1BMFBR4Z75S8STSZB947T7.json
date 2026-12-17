@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MA1BMFBR4Z75S8STSZB947T7","kind":"state.set","occurred_at":"2026-12-17T06:39:33.234Z","actor":"deepak","entity":{"type":"task","id":"T1"},"expected_version":0,"data":{"field":"title","value":"Agent Bus v1.2 & VPS Control Station"}}

@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent Bus Control Station API
+After=network.target
+
+[Service]
+Type=simple
+User=cloudy
+WorkingDirectory=/home/cloudy/agent-bus
+Environment=AGENT_BUS_BASE_DIR=/home/cloudy/.agent-bus
+Environment=AGENT_BUS_NOTIFY=0
+ExecStart=/usr/bin/python3 /home/cloudy/agent-bus/agent_bus_mcp.py --serve --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
