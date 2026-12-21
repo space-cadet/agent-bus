@@ -1,6 +1,9 @@
 # Edit History — Agent Bus
 
-*Last Updated: 2026-12-17 12:55:00 IST*
+*Last Updated: 2026-12-21 13:17:21 IST*
+
+## 2026-12-21
+- **13:17 IST (T2):** Completed Agent Bus v2.0 Control Hub (`hub/`), Android app + widget (`android/`, `v1.0`–`v1.3`), thread-safe sessions/SSE/pairing backend, global 12-tool multi-project MCP (`get_help`, `list_projects`, `get_overview`, auto-presence, `@mention` routing), VPS deploy at `/agent-bus/`, and updated both Memory Banks (`T2` completed, `T3`–`T8` pending). See [edits/2026-12-21/2026-12-21-1317-T2.md](edits/2026-12-21/2026-12-21-1317-T2.md).
 
 ## 2026-12-17
 - **12:55 IST (T1):** Initialized full text-based `memory-bank/` (with parallel `memory-bank-events/`).

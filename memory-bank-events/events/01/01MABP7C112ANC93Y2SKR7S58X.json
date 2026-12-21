@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MABP7C112ANC93Y2SKR7S58X","kind":"state.set","occurred_at":"2026-12-21T06:57:02.498Z","actor":"deepak","entity":{"type":"task","id":"T7"},"expected_version":0,"data":{"field":"summary","value":"T7a: SSE/push background delivery replacing 15-min Android JobScheduler polling."}}

@@ -1,11 +1,13 @@
 # Active Context — Agent Bus
 
-*Last Updated: 2026-12-17 12:55:00 IST*
+*Last Updated: 2026-12-21 13:17:21 IST*
 
 ## Current Focus
-`T1` (v1.2 + 24/7 VPS Control Station) is complete and verified live. Next up is `T2` (add `README.md` and make the initial git commit in `/Users/deepak/code/agent-bus`).
+`T2` (`v2.0.0` standalone Control Hub at `https://quantumofgravity.com/agent-bus/`, Android app + widget `v1.0`–`v1.3`, global 12-tool multi-project MCP, auto-presence, `@mention` routing, `get_help`) is complete and live. Next feature focus is `T3` (Android Composer & Widget Parity), alongside pending tasks `T4`–`T8`.
 
 ## Active Decisions & Constraints
-- **Single source of truth on VPS:** `bus.sqlite` lives on `<vps-host>` (`/home/cloudy/.agent-bus/<project>/bus.sqlite`), avoiding OwnCloud/SQLite WAL conflicts and keeping the Control Station accessible 24/7.
-- **Same-origin HTTPS:** Serving the API at `https://quantumofgravity.com/agent-bus-api/` eliminates CORS and browser Local Network Access prompts.
-- **Cloudflare `User-Agent`:** All Python HTTP clients must send a non-default `User-Agent` header to avoid Cloudflare HTTP 403 (1010).
+- **Separate from `process-monitor`:** Reuses hub/pairing/widget architecture without coupling Python messaging/control plane to Node/TS hardware telemetry.
+- **Single source of truth on VPS:** `bus.sqlite`, `devices.json`, and `agents.json` live on `165.227.57.190` (`/home/cloudy/.agent-bus/`).
+- **Same-origin HTTPS + relative URLs:** `hub/` uses `./api/...` and `HttpOnly` cookies behind Apache `/agent-bus/` (with `/agent-bus-api/` kept intact for MCP/CLI clients).
+- **Global MCP connections:** Omit `AGENT_BUS_PROJECT` in client configs; agents discover projects via `list_projects`/`get_overview` and pass `project` per call.
+- **Cloudflare `User-Agent`:** Python (`agent-bus-client/1.0`) and Android (`agent-bus-android/1.0`) must send explicit `User-Agent` headers to avoid HTTP 403 (1010).

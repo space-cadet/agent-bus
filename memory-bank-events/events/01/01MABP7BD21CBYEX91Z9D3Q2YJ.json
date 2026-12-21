@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MABP7BD21CBYEX91Z9D3Q2YJ","kind":"state.set","occurred_at":"2026-12-21T06:57:01.858Z","actor":"deepak","entity":{"type":"task","id":"T5"},"expected_version":0,"data":{"field":"title","value":"Image & File Attachments"}}

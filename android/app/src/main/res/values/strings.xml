@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Agent Bus</string>
+    <string name="widget_name">Agent Bus Hub</string>
+    <string name="widget_desc">Monitor ongoing agent sessions, blocked alerts, and unread messages.</string>
+</resources>

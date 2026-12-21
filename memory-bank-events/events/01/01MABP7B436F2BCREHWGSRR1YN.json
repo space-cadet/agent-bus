@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MABP7B436F2BCREHWGSRR1YN","kind":"state.set","occurred_at":"2026-12-21T06:57:01.571Z","actor":"deepak","entity":{"type":"task","id":"T3"},"expected_version":0,"data":{"field":"summary","value":"T3a: To dropdown and @mention autocomplete in ProjectActivity; T3b: connected_agents and needs_input badge on home-screen widget."}}

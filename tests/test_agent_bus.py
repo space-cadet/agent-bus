@@ -106,6 +106,219 @@ class TestAgentBus(unittest.TestCase):
                 env=remote_env, capture_output=True, text=True, check=True,
             )
             self.assertGreaterEqual(json.loads(r_in.stdout)["count"], 1)
+
+            # Session heartbeat, overview, control action, and ack
+            hb = req("/api/projects/demo/sessions/heartbeat", {
+                "agent": "neon",
+                "session_id": "sess-1",
+                "state": "blocked",
+                "label": "Build Hub",
+                "host": "macbook",
+                "task": "T3",
+                "summary": "Waiting for approval",
+                "needs_input": True,
+            })
+            self.assertEqual(hb["state"], "blocked")
+            self.assertTrue(hb["needs_input"])
+
+            ov = req("/api/overview")
+            self.assertEqual(ov["counts"]["active_sessions"], 1)
+            self.assertEqual(ov["counts"]["blocked_sessions"], 1)
+            self.assertEqual(ov["counts"]["needs_input"], 1)
+            self.assertGreaterEqual(len(ov["attention"]), 1)
+            self.assertIn("unread_messages", ov)
+            self.assertIsInstance(ov["unread_messages"], list)
+
+            ctrl = req("/api/projects/demo/sessions/sess-1/control", {
+                "agent": "deepak",
+                "action": "resume",
+                "note": "Approved, go ahead.",
+            })
+            self.assertEqual(ctrl["state"], "working")
+            self.assertFalse(ctrl["needs_input"])
+            self.assertEqual(ctrl["pending_action"], "resume")
+            self.assertIn("message_id", ctrl)
+
+            ack = req("/api/projects/demo/sessions/heartbeat", {
+                "agent": "neon",
+                "session_id": "sess-1",
+                "state": "working",
+                "ack_action": True,
+            })
+            self.assertEqual(ack["acked_action"], "resume")
+            self.assertEqual(ack["pending_action"], "")
+
+            # Pairing code -> device key -> access overview -> revoke
+            pair = req("/api/pairing-code", {})
+            self.assertEqual(len(pair["code"]), 8)
+            self.assertIn("agentbus://pair?", pair["pairUrl"])
+
+            reg_req = urllib.request.Request(
+                "http://127.0.0.1:18765/api/devices/register",
+                data=json.dumps({
+                    "id": "android-test-1",
+                    "name": "Test Phone",
+                    "platform": "android",
+                    "version": "1.0",
+                    "pairCode": pair["code"],
+                }).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(reg_req) as resp:
+                reg = json.loads(resp.read().decode())
+            dev_key = reg["deviceKey"]
+            self.assertTrue(dev_key)
+
+            # Single-use code must fail on reuse
+            with self.assertRaises(urllib.error.HTTPError) as reuse_ctx:
+                urllib.request.urlopen(reg_req)
+            self.assertEqual(reuse_ctx.exception.code, 401)
+
+            # Paired device can read overview, cannot list/manage devices
+            dev_ov_req = urllib.request.Request(
+                "http://127.0.0.1:18765/api/overview",
+                headers={"Authorization": f"Bearer {dev_key}"},
+            )
+            with urllib.request.urlopen(dev_ov_req) as resp:
+                self.assertEqual(json.loads(resp.read().decode())["counts"]["projects"], 1)
+
+            dev_list_req = urllib.request.Request(
+                "http://127.0.0.1:18765/api/devices",
+                headers={"Authorization": f"Bearer {dev_key}"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as dev_ctx:
+                urllib.request.urlopen(dev_list_req)
+            self.assertEqual(dev_ctx.exception.code, 403)
+
+            # Revoke device -> key stops working
+            del_req = urllib.request.Request(
+                "http://127.0.0.1:18765/api/devices?id=android-test-1",
+                headers={"Authorization": f"Bearer {token}"},
+                method="DELETE",
+            )
+            with urllib.request.urlopen(del_req) as resp:
+                self.assertTrue(json.loads(resp.read().decode())["ok"])
+            with self.assertRaises(urllib.error.HTTPError) as rev_ctx:
+                urllib.request.urlopen(dev_ov_req)
+            self.assertEqual(rev_ctx.exception.code, 401)
+
+            # Static login page served at /, authenticated hub after /api/login cookie + CSRF header
+            with urllib.request.urlopen("http://127.0.0.1:18765/") as resp:
+                html = resp.read().decode()
+            self.assertIn("login-form", html)
+
+            login_req = urllib.request.Request(
+                "http://127.0.0.1:18765/api/login",
+                data=json.dumps({"token": token}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(login_req) as resp:
+                set_cookie = resp.headers.get("Set-Cookie", "")
+            self.assertIn("HttpOnly", set_cookie)
+            cookie_pair = set_cookie.split(";", 1)[0]
+
+            hub_req = urllib.request.Request("http://127.0.0.1:18765/", headers={"Cookie": cookie_pair})
+            with urllib.request.urlopen(hub_req) as resp:
+                hub_html = resp.read().decode()
+            self.assertIn("Ongoing Sessions", hub_html)
+
+            # Cookie mutation without X-Agent-Bus-Hub must be rejected (CSRF check)
+            csrf_req = urllib.request.Request(
+                "http://127.0.0.1:18765/api/pairing-code",
+                data=b"{}",
+                headers={"Cookie": cookie_pair, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as csrf_ctx:
+                urllib.request.urlopen(csrf_req)
+            self.assertEqual(csrf_ctx.exception.code, 401)
+
+            # Cookie mutation with X-Agent-Bus-Hub succeeds
+            csrf_ok_req = urllib.request.Request(
+                "http://127.0.0.1:18765/api/pairing-code",
+                data=b"{}",
+                headers={"Cookie": cookie_pair, "Content-Type": "application/json", "X-Agent-Bus-Hub": "1"},
+                method="POST",
+            )
+            with urllib.request.urlopen(csrf_ok_req) as resp:
+                self.assertEqual(len(json.loads(resp.read().decode())["code"]), 8)
+
+            # Global multi-project MCP stdio session (no AGENT_BUS_PROJECT required)
+            mcp_env = {
+                **os.environ,
+                "AGENT_BUS_BASE_DIR": self.tmp.name,
+                "AGENT_NAME": "codex",
+                "AGENT_BUS_URL": "http://127.0.0.1:18765",
+                "AGENT_BUS_TOKEN": token,
+                "AGENT_BUS_NOTIFY": "0",
+            }
+            mcp_reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                    "name": "post_message",
+                    "arguments": {"project": "second-proj", "to": "deepak", "subject": "Hi", "body": "Cross-project!"},
+                }},
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "list_projects", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "get_overview", "arguments": {"viewer": "deepak"}}},
+                {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "get_help", "arguments": {"topic": "mentions"}}},
+            ]
+            mcp_proc = subprocess.run(
+                [sys.executable, str(SCRIPT)],
+                input="\n".join(json.dumps(r) for r in mcp_reqs) + "\n",
+                env=mcp_env, capture_output=True, text=True, check=True,
+            )
+            mcp_res = {json.loads(line)["id"]: json.loads(line) for line in mcp_proc.stdout.strip().splitlines()}
+            tool_names = {t["name"] for t in mcp_res[2]["result"]["tools"]}
+            self.assertIn("get_help", tool_names)
+            self.assertIn("list_projects", tool_names)
+            self.assertIn("get_overview", tool_names)
+            self.assertFalse(mcp_res[3]["result"]["isError"])
+            help_data = json.loads(mcp_res[6]["result"]["content"][0]["text"])
+            self.assertIn("mentions", help_data)
+            cli_help = self.run_cli("help", "--topic", "projects")
+            self.assertIn("projects", cli_help)
+            projs = json.loads(mcp_res[4]["result"]["content"][0]["text"])["projects"]
+            self.assertIn("demo", projs)
+            self.assertIn("second-proj", projs)
+            mcp_ov = json.loads(mcp_res[5]["result"]["content"][0]["text"])
+            self.assertEqual(mcp_ov["counts"]["projects"], 2)
+            # Auto-presence should include codex even without heartbeat_session
+            connected_names = {a["agent"] for a in mcp_ov.get("connected_agents", [])}
+            self.assertIn("codex", connected_names)
+            self.assertIn("neon", connected_names)
+            self.assertIn("dot", connected_names)
+
+            # @mention auto-routing & direct agent-to-agent inbox delivery
+            dm = req("/api/projects/demo/messages", {
+                "agent": "neon",
+                "to": "all",
+                "thread_id": "mentions-t",
+                "kind": "question",
+                "subject": "Mention test",
+                "body": "Hey @codex can you verify this?",
+            })
+            self.assertEqual(dm["to"], "codex")
+            self.assertEqual(dm["mentions"], ["codex"])
+
+            # Explicit to='claude' with @codex mention in body must reach codex too
+            req("/api/projects/demo/messages", {
+                "agent": "neon",
+                "to": "claude",
+                "thread_id": "mentions-t",
+                "kind": "note",
+                "subject": "CC test",
+                "body": "Primary @claude, please loop in @codex as well.",
+            })
+            codex_in = subprocess.run(
+                [sys.executable, str(SCRIPT), "--cli", "--project", "demo", "inbox", "--agent", "codex"],
+                env=remote_env, capture_output=True, text=True, check=True,
+            )
+            codex_subjects = [m["subject"] for m in json.loads(codex_in.stdout)["messages"]]
+            self.assertIn("Mention test", codex_subjects)
+            self.assertIn("CC test", codex_subjects)
         finally:
             srv.terminate()
             srv.wait(timeout=5)

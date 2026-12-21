@@ -8,6 +8,7 @@ User=cloudy
 WorkingDirectory=/home/cloudy/agent-bus
 Environment=AGENT_BUS_BASE_DIR=/home/cloudy/.agent-bus
 Environment=AGENT_BUS_NOTIFY=0
+Environment=AGENT_BUS_PUBLIC_URL=https://quantumofgravity.com/agent-bus-hub
 ExecStart=/usr/bin/python3 /home/cloudy/agent-bus/agent_bus_mcp.py --serve --host 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=3

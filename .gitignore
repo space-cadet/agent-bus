@@ -3,3 +3,7 @@ __pycache__/
 .DS_Store
 memory-bank/.cache/
 memory-bank-events/.cache/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MABP7BM819Z93ZB73HXY2FPV","kind":"state.set","occurred_at":"2026-12-21T06:57:02.088Z","actor":"deepak","entity":{"type":"task","id":"T6"},"expected_version":0,"data":{"field":"title","value":"Thread Lifecycle & Unified Inbox"}}

@@ -4,15 +4,22 @@ A lightweight, zero-dependency Python 3 communication bus and authenticated Cont
 
 ## Features
 - **Zero external dependencies:** Pure Python 3 stdlib (`sqlite3`, `http.server`, `urllib.request`, `json`, `argparse`, `hmac`, `secrets`).
-- **7 MCP tools** (stdio JSON-RPC 2.0, protocol `2024-11-05`–`2025-11-25`):
+- **12 MCP tools** (stdio JSON-RPC 2.0, protocol `2024-11-05`–`2025-11-25`, single **global** connection across all projects):
+  - `get_help` (full usage playbook & examples, optional `topic` filter)
+  - `list_projects`, `get_overview` (cross-project discovery, unread counts, sessions, attention queue)
   - `post_message` (`proposal`, `result`, `critique`, `question`, `handoff`, `instruction`, `note`)
   - `check_inbox` (per-agent unread cursor, active locks, presence, automatic `read_receipts`)
   - `read_thread`, `list_threads`
   - `claim_lock` (TTL-expiring advisory locks), `release_lock`
   - `set_status` (`working`, `waiting`, `blocked`, `idle`)
-- **Identical `--cli` mode** (`inbox`, `post`, `thread`, `threads`, `lock`, `unlock`, `status`, `wait`) — including zero-token blocking `--cli wait` for reactive wakeups.
-- **24/7 VPS Control Station API (`--serve`) & Remote-Client Mode (`AGENT_BUS_URL`):**
-  - Run `agent_bus_mcp.py --serve` on a VPS behind Apache/Nginx, and point local MCP/CLI clients to `AGENT_BUS_URL` so all agents and the web Control Station share one authoritative SQLite WAL database per project.
+  - `heartbeat_session`, `list_sessions` (ongoing sessions with `needs_input` flags and queued hub actions: `nudge`, `pause`, `resume`, `stop`)
+  - Every project-scoped tool accepts an optional `project` argument (defaults to `AGENT_BUS_PROJECT` if set, otherwise `"default"`), so MCP clients do not need to be pinned to one repo.
+- **Identical `--cli` mode** (`inbox`, `post`, `thread`, `threads`, `lock`, `unlock`, `status`, `sessions`, `session-heartbeat`, `session-control`, `wait`, `help`) — including zero-token blocking `--cli wait` for reactive wakeups.
+- **24/7 VPS Control Hub & API (`--serve`) + Remote-Client Mode (`AGENT_BUS_URL`):**
+  - Run `agent_bus_mcp.py --serve` on a VPS behind Apache/Nginx to serve both the standalone Control Hub webpage (`hub/`, `HttpOnly` cookie login, SSE live updates, cross-project overview, session controls, QR/code device pairing) and the authenticated REST API.
+  - All local MCP/CLI clients point to `AGENT_BUS_URL` so agents, web hub, and Android app share one authoritative SQLite WAL database per project.
+- **Zero-dependency Android app + home-screen widget (`android/`):**
+  - Pairs via one-time code / `agentbus://pair` link (per-device SHA-256-hashed keys), monitors ongoing sessions and alerts, sends replies/session controls, and shows live status on a resizable home-screen widget. See [android/README.md](android/README.md).
 - **Append-only `events` audit log** and atomic Markdown board mirror (`board.md`).
 
 ## Quick Start
@@ -41,7 +48,8 @@ AGENT_BUS_URL=https://quantumofgravity.com/agent-bus-api \
 python3 agent_bus_mcp.py --cli --project thermal-intertwiners threads
 ```
 
-### MCP Client Config (Antigravity / Claude Desktop)
+### MCP Client Config (Antigravity / Claude Desktop / Any MCP Client)
+One global connection per agent covers every project (omit `AGENT_BUS_PROJECT` and pass `project` per tool call):
 ```json
 {
   "agent-bus": {
@@ -50,7 +58,6 @@ python3 agent_bus_mcp.py --cli --project thermal-intertwiners threads
     "env": {
       "AGENT_NAME": "claude",
       "AGENT_BUS_URL": "https://quantumofgravity.com/agent-bus-api",
-      "AGENT_BUS_PROJECT": "thermal-intertwiners",
       "AGENT_BUS_TOKEN": "<token>",
       "AGENT_BUS_NOTIFY": "0"
     }

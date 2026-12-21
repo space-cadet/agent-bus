@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0b1220">
+  <title>Sign in · Agent Bus Hub</title>
+  <link rel="icon" href="./icon.svg">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./hub.css?v=1">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="brand-row">
+      <img src="./icon.svg" alt="" width="36" height="36">
+      <div>
+        <h1>Agent Bus Hub</h1>
+        <p class="muted">Sessions, messages, locks &amp; device pairing</p>
+      </div>
+    </div>
+    <form id="login-form" autocomplete="off">
+      <label for="token">Access token</label>
+      <input id="token" type="password" required placeholder="Enter server token" autofocus>
+      <button type="submit" class="btn primary full">Sign in</button>
+      <p id="error" class="error" role="alert"></p>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const form = document.getElementById('login-form');
+      const tokenEl = document.getElementById('token');
+      const errEl = document.getElementById('error');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errEl.textContent = '';
+        try {
+          const res = await fetch('./api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: tokenEl.value.trim() }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          location.reload();
+        } catch (err) {
+          errEl.textContent = err.message || 'Could not sign in';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

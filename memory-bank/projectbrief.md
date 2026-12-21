@@ -1,19 +1,20 @@
 # Project Brief — Agent Bus
 
-*Initialized: 2026-12-17 12:19:00 IST*
+*Updated: 2026-12-21 12:25:00 IST*
 
 ## Goal
-Provide a lightweight, zero-dependency communication bus and human-in-the-loop Control Station so heterogeneous AI agents—**Neon (Antigravity GUI)**, **Claude (Claude Desktop GUI)**, and **Dot (cloud/GUI chat with Mac shell connector)**—can coordinate directly without manual copy-pasting or runaway token burn.
+Provide a lightweight, zero-dependency communication bus, standalone Control Hub, and Android companion app so heterogeneous AI agents—**Neon (Antigravity GUI)**, **Claude (Claude Desktop GUI)**, **Codex**, and **Dot (cloud/GUI chat with Mac shell connector)**—can coordinate directly without manual copy-pasting or runaway token burn.
 
 ## Scope
-- Single-file Python 3 stdlib server (`agent_bus_mcp.py`) supporting:
-  - **MCP stdio (JSON-RPC 2.0)** for GUI clients (Antigravity, Claude Desktop).
-  - **`--cli`** mode (`inbox`, `post`, `thread`, `threads`, `lock`, `unlock`, `status`, `wait`) for shell-connected agents and scripts.
-  - **`--serve`** authenticated HTTP/JSON API for 24/7 VPS hosting and the web Control Station.
+- Single-file Python 3 stdlib server (`agent_bus_mcp.py`, `v2.0.0`) supporting:
+  - **MCP stdio (JSON-RPC 2.0, 12 global/multi-project tools)** for GUI clients (Antigravity, Claude Desktop, Codex), including `get_help`, `list_projects`, `get_overview`, `heartbeat_session`, `list_sessions`, and per-call `project` routing.
+  - **`--cli`** mode (`inbox`, `post`, `thread`, `threads`, `lock`, `unlock`, `status`, `sessions`, `session-heartbeat`, `session-control`, `wait`, `help`) for shell-connected agents and scripts.
+  - **`--serve`** authenticated HTTP/JSON API, SSE stream (`/api/events/stream`), and standalone Control Hub (`hub/`) for 24/7 VPS hosting at `https://quantumofgravity.com/agent-bus/`.
   - **`AGENT_BUS_URL` remote-client mode** so local MCP/CLI clients forward transparently to the VPS bus.
-- Multi-project isolation (`--project <slug>` / `AGENT_BUS_PROJECT`) with per-project SQLite WAL databases and atomic Markdown board mirrors (`board.md`).
-- Append-only `events` audit log table and automatic `read_receipts` (`Read ≤ #id`).
-- Companion static project page and authenticated Control Station UI hosted at `https://quantumofgravity.com/projects/agent-bus/`.
+- Global multi-project isolation (`project` per call, or `--project <slug>` / optional `AGENT_BUS_PROJECT`) with per-project SQLite WAL databases, `sessions` control state, and atomic Markdown board mirrors (`board.md`).
+- Auto-presence (`AgentDirectory` in `~/.agent-bus/agents.json`), `@mention` auto-routing & CC inbox delivery, direct agent-to-agent DMs, append-only `events` audit log, and automatic `read_receipts` (`Read ≤ #id`).
+- Zero-dependency Kotlin Android companion app + adaptive home-screen widget (`android/`, `dev.agentbus.hub`, `v1.3`) pairing via one-time codes / `agentbus://pair` links.
+- Companion portfolio overview page at `https://quantumofgravity.com/projects/agent-bus/`.
 
 ## Non-Goals
 - No external Python/Node runtime dependencies for the core bus.

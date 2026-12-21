@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MABP7BB6DPN3TDB1WKXY1HHC","kind":"state.set","occurred_at":"2026-12-21T06:57:01.798Z","actor":"deepak","entity":{"type":"task","id":"T4"},"expected_version":0,"data":{"field":"summary","value":"T4a: SHA-256-hashed per-agent token registry with sender-bound identity; T4b: hub UI for creating/revoking agent tokens."}}

@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MABP7AYY3F87TBA2CMG27VC2","kind":"state.set","occurred_at":"2026-12-21T06:57:01.406Z","actor":"deepak","entity":{"type":"task","id":"T3"},"expected_version":0,"data":{"field":"title","value":"Android Composer & Widget Parity"}}
