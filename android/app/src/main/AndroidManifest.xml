@@ -32,7 +32,10 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".ProjectActivity" android:exported="false" />
+        <activity
+            android:name=".ProjectActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".SetupActivity" android:exported="false" />
 
         <service

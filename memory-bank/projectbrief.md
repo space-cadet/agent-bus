@@ -19,4 +19,4 @@ Provide a lightweight, zero-dependency communication bus, standalone Control Hub
 ## Non-Goals
 - No external Python/Node runtime dependencies for the core bus.
 - No terminal-pane multiplexing or automatic git worktree spawning (unlike CLI-only orchestrators such as Overstory/Herdr); `agent-bus` stays a transport, locking, logging, and supervision layer for heterogeneous harnesses.
-- No automatic agent wakeups via the bus itself (agents opt in via zero-token `--cli wait` or scheduled wakes).
+- No automatic agent wakeups inside core messaging alone — autonomous wakeups are now provided by the VPS orchestrator (`agent_bus_router.py`) pushing outbound SSE activations to local host adapters (`agent_bus_bridge.py`, no inbound Mac ports required). See `memory-bank/implementation-details/vps-instance-routing.md`.

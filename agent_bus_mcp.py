@@ -1620,6 +1620,7 @@ def run_cli(argv: list[str]) -> int:
     p_wt.add_argument("--poll", type=float, default=3.0, help="SQLite poll interval in seconds (default: 3).")
     p_wt.add_argument("--timeout", type=float, default=0.0, help="Max wait seconds (0 = wait indefinitely).")
     p_wt.add_argument("--thread", default="")
+    p_wt.add_argument("--after-id", type=int, help="Watch a thread after this message ID, independently of read receipts.")
 
     p_hp = sub.add_parser("help", help="Show the full Agent Bus usage playbook and tool reference.")
     p_hp.add_argument("--topic", default="", help="Optional topic: quickstart, projects, mentions, sessions, locks, cli, examples, tools.")
@@ -1710,13 +1711,25 @@ def run_cli(argv: list[str]) -> int:
     elif ns.cmd == "wait":
         deadline = (time.monotonic() + ns.timeout) if ns.timeout > 0 else None
         poll_s = max(0.5, ns.poll)
+        if ns.after_id is not None and (not ns.thread.strip() or ns.after_id < 0):
+            p.error("--after-id requires a nonnegative ID and --thread")
+        names = caller_names(cur_agent_name())
         while True:
-            chk = dispatch_tool("check_inbox", {
-                "unread_only": True,
-                "mark_read": False,
-                "thread_id": ns.thread,
-                "limit": 20,
-            })
+            if ns.after_id is None:
+                chk = dispatch_tool("check_inbox", {
+                    "unread_only": True, "mark_read": False,
+                    "thread_id": ns.thread, "limit": 20,
+                })
+            else:
+                # Works against existing v2 servers without advancing the shared inbox.
+                rows = dispatch_tool("read_thread", {"thread_id": ns.thread, "limit": 200})["messages"]
+                if len(rows) == 200 and rows[0]["id"] > ns.after_id + 1:
+                    raise SystemExit("Thread history may be truncated. Reconcile before advancing --after-id.")
+                incoming = [
+                    m for m in rows if m["id"] > ns.after_id and m["from"] not in names
+                    and recipient_matches(m["to"], names, m["body"])
+                ]
+                chk = {"count": len(incoming), "messages": incoming}
             if chk["count"] > 0:
                 res = {"status": "new_messages", **chk}
                 break
@@ -2264,6 +2277,16 @@ def run_serve(argv: list[str]) -> int:
     devices = DeviceRegistry(BASE_BUS_DIR / "devices.json")
     agents_dir = AgentDirectory(BASE_BUS_DIR / "agents.json")
     notifier = HubNotifier()
+    from agent_bus_router import Router
+    router = Router(BASE_BUS_DIR, list_projects(), extract_mentions)
+
+    def sync_after_post(slug):
+        # The message has already committed. A routing failure must not make
+        # the caller repost it. Board reads and streams retry from the cursor.
+        try:
+            router.sync(slug)
+        except (sqlite3.Error, OSError, ValueError) as error:
+            sys.stderr.write(f"[agent-bus] routing deferred: {error}\n")
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -2275,7 +2298,7 @@ def run_serve(argv: list[str]) -> int:
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Agent-Bus-Hub")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 
         def _security_headers(self) -> None:
             self.send_header("X-Frame-Options", "DENY")
@@ -2356,10 +2379,68 @@ def run_serve(argv: list[str]) -> int:
             self._cors()
             self.end_headers()
 
+        def _instance_key(self):
+            auth = self.headers.get("Authorization", "")
+            return auth[7:].strip() if auth.startswith("Bearer ") else ""
+
+        def _stream(self, iid):
+            if not router.authenticate(iid, self._instance_key()):
+                self._json(401, {"error": "Invalid instance credential"})
+                return
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                self.wfile.write(b"event: ready\ndata: {}\n\n")
+                self.wfile.flush()
+                version = notifier._version
+                until = time.monotonic() + 300
+                while time.monotonic() < until:
+                    event = router.claim(iid)
+                    if event:
+                        self.wfile.write(
+                            f"event: activate\ndata: {json.dumps(event)}\n\n".encode()
+                        )
+                        self.wfile.flush()
+                        notifier.bump("delivery.updated", event["project"])
+                        continue
+                    version, _ = notifier.wait_after(version, timeout=10)
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+        def do_PATCH(self):
+            role, _ = self._auth_role(mutating=True)
+            if not role:
+                self._json(401, {"error": "Unauthorized"})
+                return
+            path = urllib.parse.urlparse(self.path).path.rstrip("/")
+            match = re.fullmatch(r"/api/projects/([^/]+)/threads/([^/]+)/policy", path)
+            if not match:
+                self._json(404, {"error": "Not found"})
+                return
+            try:
+                project, room = map(urllib.parse.unquote, match.groups())
+                result = router.room(project, room, self._read_json())
+                notifier.bump("policy.updated", project)
+                self._json(200, result)
+            except (TypeError, ValueError) as exc:
+                self._json(400, {"error": str(exc)})
+
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
+
+            stream = re.fullmatch(r"/api/instances/([^/]+)/stream",path)
+            if stream:
+                self._stream(urllib.parse.unquote(stream[1]))
+                return
 
             # Static hub pages & assets
             if path in ("/", "/hub", "/index.html"):
@@ -2387,6 +2468,10 @@ def run_serve(argv: list[str]) -> int:
                 return
 
             try:
+                policy = re.fullmatch(r"/api/projects/([^/]+)/threads/([^/]+)/policy",path)
+                if policy:
+                    self._json(200,router.room(*map(urllib.parse.unquote,policy.groups())))
+                    return
                 if path == "/api/auth/verify":
                     self._json(200, {"ok": True, "role": role})
                     return
@@ -2401,7 +2486,7 @@ def run_serve(argv: list[str]) -> int:
                     if caller:
                         agents_dir.touch(caller, "get_overview")
                     viewer = qs.get("viewer", ["deepak"])[0]
-                    self._json(200, get_overview(viewer=viewer))
+                    self._json(200, dict(get_overview(viewer=viewer), instances=router.instances()))
                     return
                 if path == "/api/devices":
                     if role != "admin":
@@ -2438,7 +2523,7 @@ def run_serve(argv: list[str]) -> int:
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "projects":
                     slug, action = parts[2], parts[3]
                     if action == "board":
-                        self._json(200, get_project_board(slug))
+                        self._json(200, router.board(get_project_board(slug)))
                         return
                     if action == "events":
                         lim = int(qs.get("limit", ["200"])[0])
@@ -2482,6 +2567,32 @@ def run_serve(argv: list[str]) -> int:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/")
             parts = [urllib.parse.unquote(x) for x in path.split("/") if x]
+
+            heartbeat = re.fullmatch(r"/api/instances/([^/]+)/heartbeat", path)
+            ack = re.fullmatch(r"/api/deliveries/([0-9]+)/ack", path)
+            if heartbeat or ack or path == "/api/instances/register":
+                try:
+                    key = self._instance_key()
+                    if heartbeat:
+                        iid = urllib.parse.unquote(heartbeat[1])
+                        if not router.authenticate(iid, key):
+                            raise PermissionError
+                        result = router.register(self._read_json(), iid)
+                    elif ack:
+                        result = router.ack(int(ack[1]), key, self._read_json())
+                    else:
+                        if not key or not hmac.compare_digest(key, token):
+                            raise PermissionError
+                        result = router.register(self._read_json())
+                    notifier.bump("delivery.updated" if ack else "instance.updated")
+                    self._json(200, result)
+                except PermissionError:
+                    self._json(401, {"error": "Unauthorized"})
+                except (KeyError, ValueError, TypeError) as exc:
+                    self._json(
+                        409 if str(exc) == "Stale lease" else 400, {"error": str(exc)}
+                    )
+                return
 
             # Login & logout (no prior auth required)
             if path == "/api/login":
@@ -2568,6 +2679,7 @@ def run_serve(argv: list[str]) -> int:
                         if action == "messages":
                             res = tool_post_message(body)
                             agents_dir.touch(caller, "post_message", slug)
+                            sync_after_post(slug)
                             notifier.bump("message.posted", slug)
                             self._json(200, res)
                             return
@@ -2615,6 +2727,8 @@ def run_serve(argv: list[str]) -> int:
                     with scoped_context(bus_dir=safe_project_dir(slug), agent=caller, aliases=aliases):
                         init_db()
                         res = fn(body.get("args") or {})
+                    if tool_name == "post_message":
+                        sync_after_post(slug)
                     agents_dir.touch(caller, tool_name, slug)
                     if tool_name in ("post_message", "claim_lock", "release_lock", "set_status", "heartbeat_session"):
                         notifier.bump(tool_name, slug)
@@ -2649,6 +2763,9 @@ def main() -> None:
 
     if not REMOTE_URL:
         init_db()
+    if REMOTE_URL and os.environ.get("AGENT_BUS_BRIDGE_CONFIG"):
+        from agent_bus_bridge import start_mcp
+        start_mcp(sys.modules[__name__])
     for raw in sys.stdin:
         line = raw.strip()
         if not line:

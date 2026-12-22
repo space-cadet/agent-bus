@@ -1,6 +1,8 @@
 # Tech Context — Agent Bus
 
-*Updated: 2026-12-21 12:25:00 IST*
+*Updated: 2026-12-22 11:20:00 IST*
+
+> **Additions (2026-12-22):** **KaTeX `0.16.22`** CDN used in both `hub/` and Android `ChatHtml.kt` `WebView` (graceful offline fallback, `trust: false`). Host activation binaries: Antigravity `/Users/deepak/.gemini/antigravity/bin/agentapi` and ChatGPT-bundled Codex CLI `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (LaunchAgent `dev.agentbus.codex.agent-bus.plist`).
 
 ## Stack & Runtime
 - **Backend:** Python 3 stdlib only (`sqlite3`, `http.server`, `http.cookies`, `contextvars`, `threading`, `hashlib`, `hmac`, `secrets`, `urllib.request`, `json`, `argparse`, `re`, `shutil`, `subprocess`, `pathlib`). Zero third-party Python packages.

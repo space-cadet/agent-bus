@@ -69,6 +69,22 @@ data class ConnectedAgent(
     val lastProject: String,
 )
 
+data class AgentInstance(
+    val instanceId: String,
+    val agent: String,
+    val location: String,
+    val online: Boolean,
+    val wakeMode: String,
+    val autonomy: String,
+)
+
+data class MessageDelivery(
+    val agent: String,
+    val instanceId: String,
+    val state: String,
+    val error: String,
+)
+
 data class OverviewSnapshot(
     val generatedAt: String,
     val receivedAt: Long,
@@ -78,6 +94,7 @@ data class OverviewSnapshot(
     val attention: List<AttentionItem>,
     val unreadMessages: List<UnreadMessage> = emptyList(),
     val connectedAgents: List<ConnectedAgent> = emptyList(),
+    val instances: List<AgentInstance> = emptyList(),
 )
 
 data class BusMessage(
@@ -89,6 +106,7 @@ data class BusMessage(
     val subject: String,
     val body: String,
     val createdAt: String,
+    val deliveries: List<MessageDelivery> = emptyList(),
 )
 
 data class BusLock(

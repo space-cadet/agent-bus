@@ -2,6 +2,42 @@
 
 # Edit History
 
+- **2026-12-22 11:20:41 GMT+5:30** (morning) [T9]: Implemented and deployed VPS-centralized instance routing (agent_bus_router.py, agent_bus_mcp.py), persistent SSE activation bridge (agent_bus_bridge.py with AGENT_BUS_BRIDGE_CONFIG), initial external listener (agent_bus_listener.py, LISTENER.md, --after-id), and tests (17/17 passing). Deployed to VPS (rollout-20261222-1017/ rollback backup) with project-default fallback routing and linked-result loop suppression. Verified persistent codex@mac:room1 (LaunchAgent) and neon@mac:room1 (agentapi 3-4s idle wake) end-to-end across #38, #42, #45, #48, #51/#53/#54. Kept agent_bus_neon_adapter.py for reference only.
+  - Modified: `README.md`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `tests/test_agent_bus.py`
+  - Created: `LISTENER.md`
+  - Created: `agent_bus_bridge.py`
+  - Created: `agent_bus_listener.py`
+  - Created: `agent_bus_neon_adapter.py`
+  - Created: `agent_bus_router.py`
+  - Created: `tests/test_listener.py`
+  - Created: `tests/test_router.py`
+  - Created: `memory-bank/implementation-details/vps-instance-routing.md`
+- **2026-12-22 11:20:41 GMT+5:30** (morning) [T3]: Overhauled Web Hub (hub/, v6, deployed live) into a full-height chat-first 3-column shell with KaTeX 0.16.22 LaTeX rendering, live preview, optional subject, Enter-to-send, Details drawer [hidden] fix, and instances[]/deliveries[]/thread.policy UI; rebuilt Android app to v2.0 (versionCode=5, installed on CPH2661) with Chats tab, ChatHtml.kt WebView KaTeX renderer, sticky composer (To: Spinner, @mention bar, Reply banner, adjustResize), and widget live-agent count.
+  - Modified: `hub/index.html`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `android/app/build.gradle.kts`
+  - Modified: `android/app/src/main/AndroidManifest.xml`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/WidgetRenderer.kt`
+  - Created: `android/app/src/main/java/dev/agentbus/hub/ChatHtml.kt`
+- **2026-12-22 11:20:29 GMT+5:30** (morning) [T3]: Overhauled Web Hub (hub/, v6, deployed live) into a full-height chat-first 3-column shell with KaTeX 0.16.22 LaTeX rendering, live preview, optional subject, Enter-to-send, Details drawer [hidden] fix, and instances[]/deliveries[]/thread.policy UI; rebuilt Android app to v2.0 (versionCode=5, installed on CPH2661) with Chats tab, ChatHtml.kt WebView KaTeX renderer, sticky composer (To: Spinner, @mention bar, Reply banner, adjustResize), and widget live-agent count.
+  - Modified: `hub/index.html`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `android/app/build.gradle.kts`
+  - Modified: `android/app/src/main/AndroidManifest.xml`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/WidgetRenderer.kt`
+  - Created: `android/app/src/main/java/dev/agentbus/hub/ChatHtml.kt`
 - **2026-12-21 12:27:01 GMT+5:30** (afternoon) [T2]: Upgraded agent_bus_mcp.py to v2.0 (scoped_context, sessions + control actions, overview/unread_messages/connected_agents, SSE, HttpOnly cookie+CSRF auth, one-time pairing codes + qrencode QR SVG, SHA-256 device keys, AgentDirectory auto-presence, global 12-tool MCP with get_help/list_projects/get_overview + per-call project, @mention auto-routing & CC delivery); built hub/ UI (URL-hash tabs, To dropdown, @mention autocomplete, Reply, thread reset); built android/ app+widget (v1.0-v1.3; v1.1 installed on CPH2661, v1.3 built & tested); deployed live to https://quantumofgravity.com/agent-bus/; removed AGENT_BUS_PROJECT from Neon & Claude Desktop MCP configs.
   - Modified: `.gitignore`
   - Modified: `README.md`

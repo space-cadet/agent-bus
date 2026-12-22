@@ -12,27 +12,38 @@
     return node;
   };
 
-  const VALID_TABS = new Set(['sessions', 'threads', 'locks', 'log']);
+  const VALID_VIEWS = new Set(['chat', 'sessions', 'locks', 'log']);
+  const MATH_RE = /(`[^`\n]+`)|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d))|(\\\$)/g;
+
   let overview = null;
-  let activeTab = 'sessions';
+  let boards = new Map(); // slug -> board JSON
+  let activeView = 'chat';
   let currentProject = '';
   let activeThread = '';
-  let currentBoard = null;
+  let replyTarget = null;
   let currentEvents = [];
+  let logProject = '';
   let activePairUrl = '';
   let controlTarget = null;
   let pollTimer = null;
   let sse = null;
   let mentionState = null;
+  let previewOn = false;
+  let metaOpen = false;
+  let inspectorOpen = false;
+  let lastRenderedKey = '';
+  let lastRenderedCount = 0;
 
+  // -------------------- Routing --------------------
   function parseRoute() {
     const raw = (location.hash || '').replace(/^#/, '');
-    if (!raw) return { tab: 'sessions', project: '', thread: '' };
+    if (!raw) return { view: 'chat', project: '', thread: '' };
     const [tabPart, queryPart] = raw.split('?');
-    const tab = VALID_TABS.has(tabPart) ? tabPart : 'sessions';
+    const mapped = tabPart === 'threads' ? 'chat' : tabPart;
+    const view = VALID_VIEWS.has(mapped) ? mapped : 'chat';
     const qs = new URLSearchParams(queryPart || '');
     return {
-      tab,
+      view,
       project: qs.get('project') || '',
       thread: qs.get('thread') || '',
     };
@@ -40,14 +51,138 @@
 
   function writeRoute(push = false) {
     const qs = new URLSearchParams();
-    if (currentProject && activeTab !== 'sessions') qs.set('project', currentProject);
-    if (activeThread && activeTab === 'threads') qs.set('thread', activeThread);
-    const hash = `#${activeTab}${qs.toString() ? `?${qs.toString()}` : ''}`;
+    if (activeView === 'chat') {
+      if (currentProject) qs.set('project', currentProject);
+      if (activeThread) qs.set('thread', activeThread);
+    } else if (activeView === 'log' && logProject) {
+      qs.set('project', logProject);
+    }
+    const hash = `#${activeView}${qs.toString() ? `?${qs.toString()}` : ''}`;
     if (location.hash === hash) return;
     if (push) history.pushState(null, '', hash);
     else history.replaceState(null, '', hash);
   }
 
+  // -------------------- Formatting --------------------
+  function ageLabel(sec) {
+    if (sec === null || sec === undefined || Number.isNaN(sec)) return '–';
+    if (sec < 60) return `${Math.round(sec)}s`;
+    if (sec < 3600) return `${Math.round(sec / 60)}m`;
+    if (sec < 86400) return `${Math.round(sec / 3600)}h`;
+    return `${Math.round(sec / 86400)}d`;
+  }
+
+  function fmtShortTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay
+      ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  function fmtFullTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+
+  function showError(msg) {
+    const box = $('global-error');
+    box.hidden = !msg;
+    box.textContent = msg || '';
+  }
+
+  // -------------------- Rich Text + LaTeX --------------------
+  function appendMentions(parent, text) {
+    const re = /(^|\s)(@[a-z][a-z0-9_-]{1,31})\b/gi;
+    let lastIdx = 0;
+    let match;
+    while ((match = re.exec(text || '')) !== null) {
+      const start = match.index + match[1].length;
+      if (start > lastIdx) parent.append(document.createTextNode(text.slice(lastIdx, start)));
+      parent.append(el('span', 'msg-mention', match[2]));
+      lastIdx = start + match[2].length;
+    }
+    if (lastIdx < (text || '').length) parent.append(document.createTextNode(text.slice(lastIdx)));
+  }
+
+  function renderMathNode(tex, displayMode) {
+    const node = el(displayMode ? 'div' : 'span', displayMode ? 'msg-math-display' : 'msg-math-inline');
+    if (window.katex && typeof window.katex.render === 'function') {
+      try {
+        window.katex.render(tex, node, {
+          displayMode,
+          throwOnError: false,
+          strict: 'ignore',
+          trust: false,
+        });
+        return node;
+      } catch {
+        // Fallback to raw text
+      }
+    }
+    node.textContent = displayMode ? `\\[${tex}\\]` : `$${tex}$`;
+    return node;
+  }
+
+  function appendRichText(parent, text) {
+    const src = String(text || '');
+    MATH_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let match;
+    while ((match = MATH_RE.exec(src)) !== null) {
+      if (match.index > lastIdx) appendMentions(parent, src.slice(lastIdx, match.index));
+      if (match[1]) parent.append(el('code', 'msg-code', match[1].slice(1, -1)));
+      else if (match[2]) parent.append(renderMathNode(match[2].slice(2, -2).trim(), true));
+      else if (match[3]) parent.append(renderMathNode(match[3].slice(2, -2).trim(), true));
+      else if (match[4]) parent.append(renderMathNode(match[4].slice(2, -2).trim(), false));
+      else if (match[5]) parent.append(renderMathNode(match[5].slice(1, -1).trim(), false));
+      else if (match[6]) parent.append(document.createTextNode('$'));
+      lastIdx = match.index + match[0].length;
+    }
+    if (lastIdx < src.length) appendMentions(parent, src.slice(lastIdx));
+  }
+
+  function updateLatexPreview() {
+    const box = $('latex-preview');
+    const body = $('latex-preview-body');
+    const val = $('comp-body').value;
+    if (!previewOn || !val.trim()) {
+      box.hidden = true;
+      body.replaceChildren();
+      return;
+    }
+    box.hidden = false;
+    body.replaceChildren();
+    appendRichText(body, val);
+  }
+
+  // -------------------- API --------------------
+  async function api(path, opts = {}) {
+    const headers = {
+      'X-Agent-Bus-Hub': '1',
+      ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts.headers || {}),
+    };
+    const res = await fetch(path, {
+      ...opts,
+      cache: 'no-store',
+      headers,
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && data.login) {
+      location.reload();
+      throw new Error('Login required');
+    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  // -------------------- Recipients & @mentions --------------------
   function knownRecipients() {
     const map = new Map();
     const add = (name, online = false, role = 'agent') => {
@@ -63,13 +198,10 @@
     if (overview) {
       for (const a of overview.connected_agents || []) add(a.agent, a.online, 'agent');
       for (const s of overview.sessions || []) add(s.agent, !s.stale && s.state !== 'ended', 'agent');
-      for (const p of overview.projects || []) {
-        for (const pr of p.presence || []) add(pr.agent, false, pr.agent === 'deepak' ? 'user' : 'agent');
-      }
     }
-    if (currentBoard) {
-      for (const pr of currentBoard.presence || []) add(pr.agent, false, pr.agent === 'deepak' ? 'user' : 'agent');
-      for (const m of currentBoard.messages || []) {
+    for (const b of boards.values()) {
+      for (const pr of b.presence || []) add(pr.agent, false, pr.agent === 'deepak' ? 'user' : 'agent');
+      for (const m of b.messages || []) {
         add(m.from, false, m.from === 'deepak' ? 'user' : 'agent');
         for (const t of String(m.to || '').split(',')) add(t, false, t.trim() === 'deepak' ? 'user' : 'agent');
       }
@@ -79,42 +211,29 @@
     return [{ name: 'all', online: true, role: 'broadcast' }, ...list];
   }
 
-  function syncRecipientDropdown() {
-    const sel = $('comp-to');
-    if (!sel) return;
-    const prev = sel.value || 'all';
+  function syncRecipientSelects() {
     const items = knownRecipients();
-    const options = items.map((r) => {
-      const opt = el('option', '', r.name === 'all' ? 'all (broadcast)' : `${r.online ? '●' : '○'} ${r.name}${r.role === 'user' ? ' (user)' : ''}`);
-      opt.value = r.name;
-      return opt;
-    });
-    sel.replaceChildren(...options);
-    sel.value = items.some((r) => r.name === prev) ? prev : 'all';
-  }
-
-  function appendMessageBodyWithMentions(parent, text) {
-    const re = /(^|\s)(@[a-z][a-z0-9_-]{1,31})\b/gi;
-    let lastIdx = 0;
-    let match;
-    while ((match = re.exec(text || '')) !== null) {
-      const start = match.index + match[1].length;
-      if (start > lastIdx) parent.append(document.createTextNode(text.slice(lastIdx, start)));
-      parent.append(el('span', 'msg-mention', match[2]));
-      lastIdx = start + match[2].length;
+    for (const id of ['comp-to', 'ns-to']) {
+      const sel = $(id);
+      if (!sel) continue;
+      const prev = sel.value || 'all';
+      const opts = items.map((r) => {
+        const label = r.name === 'all' ? 'all' : `${r.online ? '● ' : '○ '}${r.name}`;
+        const opt = el('option', '', label);
+        opt.value = r.name;
+        return opt;
+      });
+      sel.replaceChildren(...opts);
+      sel.value = items.some((r) => r.name === prev) ? prev : 'all';
     }
-    if (lastIdx < (text || '').length) parent.append(document.createTextNode(text.slice(lastIdx)));
   }
 
-  // @mention autocomplete popup
   const mentionPopup = $('mention-popup');
-
   function closeMentionPopup() {
     mentionState = null;
     mentionPopup.hidden = true;
     mentionPopup.replaceChildren();
   }
-
   function renderMentionPopup() {
     if (!mentionState || !mentionState.matches.length) {
       closeMentionPopup();
@@ -123,17 +242,18 @@
     const rect = mentionState.input.getBoundingClientRect();
     mentionPopup.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 220))}px`;
     const spaceBelow = window.innerHeight - rect.bottom;
-    mentionPopup.style.top = spaceBelow > 160 ? `${rect.bottom + 4}px` : `${Math.max(8, rect.top - Math.min(200, mentionState.matches.length * 36 + 12))}px`;
+    mentionPopup.style.top = spaceBelow > 180
+      ? `${rect.bottom + 4}px`
+      : `${Math.max(8, rect.top - Math.min(200, mentionState.matches.length * 34 + 10))}px`;
     mentionPopup.replaceChildren(
       ...mentionState.matches.map((item, idx) => {
         const btn = el(
           'button',
           `mention-opt${idx === mentionState.index ? ' active' : ''}`,
           el('span', '', `@${item.name}`),
-          el('span', item.online ? 'dot-on' : 'dot-off', item.role === 'broadcast' ? 'all' : item.role === 'user' ? 'user' : item.online ? '● online' : '○ seen')
+          el('span', item.online ? 'dot-on' : 'dot-off', item.role === 'broadcast' ? 'all' : item.online ? '● live' : '○ seen')
         );
         btn.type = 'button';
-        btn.setAttribute('role', 'option');
         btn.addEventListener('mousedown', (e) => {
           e.preventDefault();
           acceptMention(item.name);
@@ -143,42 +263,28 @@
     );
     mentionPopup.hidden = false;
   }
-
   function acceptMention(name) {
     if (!mentionState) return;
     const { input, start, end } = mentionState;
-    const val = input.value;
     const insert = `@${name} `;
-    input.value = val.slice(0, start) + insert + val.slice(end);
+    input.value = input.value.slice(0, start) + insert + input.value.slice(end);
     const pos = start + insert.length;
     input.focus();
     input.setSelectionRange(pos, pos);
     closeMentionPopup();
+    if (input.id === 'comp-body') updateLatexPreview();
   }
-
   function bindMentionInput(input) {
     if (!input) return;
     input.addEventListener('input', () => {
       const pos = input.selectionStart ?? input.value.length;
       const before = input.value.slice(0, pos);
       const m = before.match(/(?:^|\s)@([a-z0-9_-]*)$/i);
-      if (!m) {
-        closeMentionPopup();
-        return;
-      }
-      const query = m[1].toLowerCase();
-      const matches = knownRecipients().filter((r) => r.name.startsWith(query)).slice(0, 8);
-      if (!matches.length) {
-        closeMentionPopup();
-        return;
-      }
-      mentionState = {
-        input,
-        start: pos - m[1].length - 1,
-        end: pos,
-        matches,
-        index: 0,
-      };
+      if (!m) { closeMentionPopup(); return; }
+      const q = m[1].toLowerCase();
+      const matches = knownRecipients().filter((r) => r.name.startsWith(q)).slice(0, 8);
+      if (!matches.length) { closeMentionPopup(); return; }
+      mentionState = { input, start: pos - m[1].length - 1, end: pos, matches, index: 0 };
       renderMentionPopup();
     });
     input.addEventListener('keydown', (e) => {
@@ -202,329 +308,487 @@
     input.addEventListener('blur', () => setTimeout(closeMentionPopup, 120));
   }
 
-  async function api(path, opts = {}) {
-    const headers = {
-      'X-Agent-Bus-Hub': '1',
-      ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(opts.headers || {}),
-    };
-    const res = await fetch(path, {
-      ...opts,
-      cache: 'no-store',
-      headers,
-      signal: AbortSignal.timeout(15000),
+  // -------------------- Data aggregation --------------------
+  function allConversations() {
+    const out = [];
+    for (const [slug, board] of boards.entries()) {
+      const byThread = new Map();
+      for (const m of board.messages || []) {
+        if (!byThread.has(m.thread_id)) byThread.set(m.thread_id, []);
+        byThread.get(m.thread_id).push(m);
+      }
+      for (const [tid, msgs] of byThread.entries()) {
+        msgs.sort((a, b) => a.id - b.id);
+        const latest = msgs[msgs.length - 1];
+        out.push({
+          project: slug,
+          thread_id: tid,
+          messages: msgs,
+          count: msgs.length,
+          latest,
+          updatedAt: latest ? latest.created_at : '',
+          updatedMs: latest ? (Date.parse(latest.created_at) || 0) : 0,
+        });
+      }
+    }
+    // Include newly started local draft thread if not on server yet
+    if (currentProject && activeThread && !out.some((c) => c.project === currentProject && c.thread_id === activeThread)) {
+      out.unshift({
+        project: currentProject,
+        thread_id: activeThread,
+        messages: [],
+        count: 0,
+        latest: null,
+        updatedAt: '',
+        updatedMs: Date.now(),
+      });
+    }
+    out.sort((a, b) => b.updatedMs - a.updatedMs);
+    return out;
+  }
+
+  function allLocks() {
+    const list = [];
+    for (const [slug, b] of boards.entries()) {
+      for (const lk of b.active_locks || []) list.push({ project: slug, ...lk });
+    }
+    return list;
+  }
+
+  // -------------------- Mobile drawer --------------------
+  function closeDrawers() {
+    $('sidebar').classList.remove('open');
+    $('drawer-backdrop').hidden = true;
+    if (window.innerWidth <= 860) {
+      inspectorOpen = false;
+      $('inspector').hidden = true;
+    }
+  }
+  function openSidebar() {
+    $('sidebar').classList.add('open');
+    $('drawer-backdrop').hidden = false;
+  }
+
+  // -------------------- Views --------------------
+  function switchView(name, push = true) {
+    activeView = VALID_VIEWS.has(name) ? name : 'chat';
+    document.querySelectorAll('.nav-row').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === activeView);
     });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && data.login) {
-      location.reload();
-      throw new Error('Login required');
+    for (const v of ['chat', 'sessions', 'locks', 'log']) {
+      $(`view-${v}`).hidden = v !== activeView;
     }
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    $('inspector').hidden = !(inspectorOpen && activeView === 'chat');
+    if (window.innerWidth <= 860) closeDrawers();
+    writeRoute(push);
+    if (activeView === 'log') loadLogs();
   }
 
-  function ageLabel(sec) {
-    if (sec === null || sec === undefined || Number.isNaN(sec)) return '–';
-    if (sec < 60) return `${Math.round(sec)}s ago`;
-    if (sec < 3600) return `${Math.round(sec / 60)}m ago`;
-    if (sec < 86400) return `${Math.round(sec / 3600)}h ago`;
-    return `${Math.round(sec / 86400)}d ago`;
+  function selectConversation(project, threadId, push = true) {
+    currentProject = project;
+    activeThread = threadId;
+    replyTarget = null;
+    updateReplyBar();
+    switchView('chat', push);
+    renderSidebarConversations();
+    renderChat(true);
+    renderInspector();
+    if (window.innerWidth <= 860) closeDrawers();
   }
 
-  function fmtTime(iso) {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-  }
-
-  function showError(msg) {
-    const box = $('global-error');
-    if (!msg) {
-      box.hidden = true;
-      box.textContent = '';
-    } else {
-      box.hidden = false;
-      box.textContent = msg;
+  // -------------------- Rendering --------------------
+  function renderAgentsStrip() {
+    const instances = (overview && overview.instances) || [];
+    if (instances.length) {
+      const liveCount = instances.filter((i) => i.online !== false && i.state !== 'offline').length;
+      $('online-count').textContent = `${liveCount} live`;
+      $('agents-strip').replaceChildren(...instances.map((i) => {
+        const online = i.online !== false && i.state !== 'offline';
+        const label = i.location ? `${i.agent}@${i.location}` : i.agent;
+        const chip = el('span', `agent-dot-chip${online ? ' online' : ''}`, el('span', 'dot'), label);
+        const wake = i.capabilities && i.capabilities.wake_mode ? `wake: ${i.capabilities.wake_mode}` : '';
+        chip.title = [online ? 'online' : `seen ${ageLabel(i.age_sec)} ago`, wake, i.autonomy ? `autonomy: ${i.autonomy}` : '', i.instance_id].filter(Boolean).join(' · ');
+        return chip;
+      }));
+      return;
     }
+    const agents = (overview && overview.connected_agents) || [];
+    const liveCount = agents.filter((a) => a.online).length;
+    $('online-count').textContent = `${liveCount} live`;
+    $('agents-strip').replaceChildren(
+      ...(agents.length
+        ? agents.map((a) => {
+            const chip = el('span', `agent-dot-chip${a.online ? ' online' : ''}`, el('span', 'dot'), a.agent);
+            const detail = [a.online ? 'online' : `seen ${ageLabel(a.age_sec)} ago`, a.last_action, a.last_project].filter(Boolean).join(' · ');
+            chip.title = detail;
+            return chip;
+          })
+        : [el('span', 'muted-xs', 'No agents seen yet')])
+    );
   }
 
-  function switchTab(name, pushRoute = true) {
-    const target = VALID_TABS.has(name) ? name : 'sessions';
-    activeTab = target;
-    document.querySelectorAll('.tab').forEach((btn) => {
-      const on = btn.dataset.tab === target;
-      btn.classList.toggle('active', on);
-      btn.setAttribute('aria-selected', String(on));
-    });
-    for (const key of ['sessions', 'threads', 'locks', 'log']) {
-      $(`panel-${key}`).hidden = key !== target;
-    }
-    writeRoute(pushRoute);
-  }
+  function syncProjectSelects() {
+    const slugs = ((overview && overview.projects) || []).map((p) => p.slug);
+    if (!slugs.length) slugs.push('default');
 
-  function syncProjectSelects(projects) {
-    const slugs = projects.map((p) => p.slug);
-    if (!currentProject || !slugs.includes(currentProject)) {
-      currentProject = slugs[0] || '';
-    }
+    const pf = $('project-filter');
+    const prevPf = pf.value || 'all';
+    pf.replaceChildren(
+      Object.assign(el('option', '', 'All projects'), { value: 'all' }),
+      ...slugs.map((s) => Object.assign(el('option', '', s), { value: s }))
+    );
+    pf.value = slugs.includes(prevPf) ? prevPf : 'all';
 
-    const sf = $('session-filter');
-    const prevSf = sf.value || 'all';
-    sf.replaceChildren(el('option', '', 'All projects'), ...slugs.map((s) => el('option', '', s)));
-    sf.options[0].value = 'all';
-    sf.value = slugs.includes(prevSf) ? prevSf : 'all';
-
-    for (const id of ['project-select', 'locks-project-select', 'log-project-select']) {
+    for (const id of ['ns-project', 'log-project-select']) {
       const sel = $(id);
-      sel.replaceChildren(...(slugs.length ? slugs : ['default']).map((s) => el('option', '', s)));
-      if (currentProject) sel.value = currentProject;
+      const prev = sel.value || currentProject || slugs[0];
+      sel.replaceChildren(...slugs.map((s) => Object.assign(el('option', '', s), { value: s })));
+      sel.value = slugs.includes(prev) ? prev : slugs[0];
+    }
+    if (!logProject || !slugs.includes(logProject)) logProject = currentProject || slugs[0];
+    $('log-project-select').value = logProject;
+  }
+
+  function renderSidebarConversations() {
+    const convs = allConversations();
+    const filterProj = $('project-filter').value || 'all';
+    const q = $('sidebar-search').value.trim().toLowerCase();
+    const filtered = convs.filter((c) => {
+      if (filterProj !== 'all' && c.project !== filterProj) return false;
+      if (!q) return true;
+      const hay = `${c.thread_id} ${c.project} ${c.latest ? `${c.latest.from} ${c.latest.subject} ${c.latest.body}` : ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    $('nav-chats-badge').textContent = String(convs.length);
+    const counts = (overview && overview.counts) || {};
+    $('nav-sessions-badge').textContent = String(counts.active_sessions || 0);
+    $('nav-locks-badge').textContent = String(allLocks().length);
+
+    if (!filtered.length) {
+      $('session-list').replaceChildren(el('p', 'muted-xs', 'No matching conversations.'));
+      return;
+    }
+    $('session-list').replaceChildren(...filtered.map((c) => {
+      const isActive = activeView === 'chat' && c.project === currentProject && c.thread_id === activeThread;
+      const preview = c.latest ? `${c.latest.from}: ${c.latest.subject || c.latest.body}` : 'New empty conversation';
+      const btn = el(
+        'button',
+        `conv-item${isActive ? ' active' : ''}`,
+        el('div', 'conv-top', el('span', 'conv-title', c.thread_id), el('span', 'conv-time', fmtShortTime(c.updatedAt))),
+        el('div', 'conv-preview', preview),
+        el('div', 'conv-meta', el('span', 'proj-badge', c.project), el('span', 'msg-count', `${c.count}`))
+      );
+      btn.type = 'button';
+      btn.addEventListener('click', () => selectConversation(c.project, c.thread_id));
+      return btn;
+    }));
+  }
+
+  function updateReplyBar() {
+    const bar = $('composer-reply-bar');
+    if (!replyTarget) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    $('composer-reply-text').textContent = `Replying to #${replyTarget.id} (${replyTarget.from}): ${(replyTarget.subject || replyTarget.body).slice(0, 60)}`;
+  }
+
+  function isNearBottom(node) {
+    return node.scrollHeight - node.scrollTop - node.clientHeight < 120;
+  }
+
+  function renderChat(forceScroll = false) {
+    const alerts = (overview && overview.attention) || [];
+    const abtn = $('attention-btn');
+    abtn.hidden = !alerts.length;
+    abtn.textContent = `${alerts.length} Alert${alerts.length === 1 ? '' : 's'}`;
+
+    const feed = $('message-feed');
+    if (!currentProject || !activeThread) {
+      $('chat-title').textContent = 'Select a conversation';
+      $('chat-project-pill').hidden = true;
+      $('chat-subtitle').textContent = 'Pick a chat on the left or click + to start a new one.';
+      feed.replaceChildren(
+        el('div', 'empty-chat', el('h2', '', 'Welcome to Agent Bus'), el('p', 'muted', 'Pick any conversation across your projects on the left, or press + to start a new multi-agent chat session.'))
+      );
+      return;
+    }
+
+    const board = boards.get(currentProject);
+    const msgs = ((board && board.messages) || []).filter((m) => m.thread_id === activeThread).slice().sort((a, b) => a.id - b.id);
+    const participants = [...new Set(msgs.flatMap((m) => [m.from, ...String(m.to || '').split(',').map((s) => s.trim())]).filter(Boolean))];
+
+    $('chat-title').textContent = activeThread;
+    $('chat-project-pill').textContent = currentProject;
+    $('chat-project-pill').hidden = false;
+    $('chat-subtitle').textContent = msgs.length
+      ? `${msgs.length} message${msgs.length === 1 ? '' : 's'} · ${participants.join(', ')}`
+      : 'No messages yet — send the first one below.';
+
+    const key = `${currentProject}::${activeThread}`;
+    const wasNearBottom = isNearBottom(feed);
+    const changedConv = key !== lastRenderedKey;
+    const gotNewMsg = msgs.length > lastRenderedCount;
+
+    if (!msgs.length) {
+      feed.replaceChildren(
+        el('div', 'empty-chat', el('h2', '', activeThread), el('p', 'muted', `Ready in project "${currentProject}". Write below to start the conversation.`))
+      );
+    } else {
+      feed.replaceChildren(...msgs.map((m) => {
+        const mine = String(m.from || '').toLowerCase() === 'deepak';
+        const showSubject = m.subject && m.subject.trim() && !m.subject.trim().startsWith(m.body.trim().slice(0, 24));
+        const subjEl = showSubject ? el('div', 'msg-subject') : null;
+        if (subjEl) appendRichText(subjEl, m.subject);
+        const bodyEl = el('div', 'msg-body');
+        appendRichText(bodyEl, m.body);
+
+        const replyBtn = el('button', 'msg-reply-btn', 'Reply');
+        replyBtn.type = 'button';
+        replyBtn.addEventListener('click', () => {
+          replyTarget = m;
+          updateReplyBar();
+          const sel = $('comp-to');
+          if ([...sel.options].some((o) => o.value === m.from)) sel.value = m.from;
+          $('comp-subject').value = m.subject ? (m.subject.startsWith('Re:') ? m.subject : `Re: ${m.subject}`) : '';
+          $('comp-body').focus();
+        });
+
+        const bubble = el(
+          'div',
+          'msg-bubble',
+          el('div', 'msg-meta',
+            el('span', 'msg-author', m.from),
+            el('span', '', `→ ${m.to}`),
+            el('span', `msg-kind ${m.kind}`, m.kind),
+            el('span', '', `#${m.id}`)
+          ),
+          subjEl,
+          bodyEl,
+          m.refs && m.refs.length ? el('div', 'msg-refs', `Refs: ${m.refs.join(', ')}`) : null
+        );
+        const deliveries = Array.isArray(m.deliveries) ? m.deliveries : [];
+        const delivStrip = deliveries.length
+          ? el('div', 'delivery-strip', ...deliveries.map((d) => {
+              const target = d.agent || d.instance_id || '?';
+              const st = d.state || 'sent';
+              const pill = el('span', `deliv-pill ${st}`, `${target}: ${st.replace('_', ' ')}`);
+              if (d.error) pill.title = d.error;
+              return pill;
+            }))
+          : null;
+        return el('article', `msg-row${mine ? ' mine' : ''}`, bubble, delivStrip, el('div', 'msg-foot', el('span', '', fmtFullTime(m.created_at)), replyBtn));
+      }));
+    }
+
+    lastRenderedKey = key;
+    lastRenderedCount = msgs.length;
+
+    if (forceScroll || changedConv || (gotNewMsg && wasNearBottom)) {
+      requestAnimationFrame(() => { feed.scrollTop = feed.scrollHeight; });
+      $('scroll-bottom-btn').hidden = true;
+    } else if (gotNewMsg && !wasNearBottom) {
+      $('scroll-bottom-btn').hidden = false;
     }
   }
 
-  function renderStats(data) {
-    const c = data.counts || {};
+  function renderInspector() {
+    const body = $('inspector-body');
+    if (!currentProject) {
+      body.replaceChildren(el('p', 'muted-xs', 'Select a conversation to see details.'));
+      return;
+    }
+    const board = boards.get(currentProject);
+    const sessions = ((overview && overview.sessions) || []).filter((s) => s.project === currentProject);
+    const locks = (board && board.active_locks) || [];
+    const receipts = (board && board.read_receipts) || {};
+
+    const receiptRows = Object.entries(receipts).map(([agent, id]) => el('div', 'insp-kv', el('span', '', agent), el('strong', '', `≤ #${id}`)));
+    const lockRows = locks.map((lk) => {
+      const btn = el('button', 'btn small danger', 'Unlock');
+      btn.addEventListener('click', () => forceUnlock(currentProject, lk.resource));
+      return el('div', 'row-item compact', el('div', '', el('strong', '', lk.resource), el('div', 'muted-xs', `${lk.owner} · ${lk.expires_in_min}m`)), btn);
+    });
+    const sessionRows = sessions.map((s) => {
+      const ctrl = el('button', 'btn small', 'Control');
+      ctrl.addEventListener('click', () => openControlDialog(s));
+      return el('div', 'row-item compact', el('div', '', el('strong', '', s.label || s.agent), el('div', 'muted-xs', `${s.state}${s.stale ? ' (stale)' : ''} · ${ageLabel(s.age_sec)}`)), ctrl);
+    });
+
+    const policyGroup = buildPolicyInspectorGroup(currentProject, activeThread, board);
+
+    body.replaceChildren(
+      el('div', 'insp-group', el('span', 'micro-label', 'Project'), el('strong', '', currentProject), el('span', 'muted-xs', `Thread: ${activeThread || '—'}`)),
+      policyGroup,
+      el('div', 'insp-group', el('span', 'micro-label', 'Read receipts'), ...(receiptRows.length ? receiptRows : [el('span', 'muted-xs', 'None yet')])),
+      el('div', 'insp-group', el('span', 'micro-label', `Active locks (${locks.length})`), ...(lockRows.length ? lockRows : [el('span', 'muted-xs', 'No locks')])),
+      el('div', 'insp-group', el('span', 'micro-label', `Project sessions (${sessions.length})`), ...(sessionRows.length ? sessionRows : [el('span', 'muted-xs', 'No sessions reported')]))
+    );
+  }
+
+  function buildPolicyInspectorGroup(project, threadId, board) {
+    const group = el('div', 'insp-group', el('span', 'micro-label', 'Room autonomy'));
+    if (!threadId) {
+      group.append(el('span', 'muted-xs', 'Select a thread to configure autonomy.'));
+      return group;
+    }
+    const existing = (board && board.thread_policies && board.thread_policies[threadId]) || (board && board.policy) || {};
+    const autoSel = el('select', '',
+      Object.assign(el('option', '', 'auto (reply freely)'), { value: 'auto' }),
+      Object.assign(el('option', '', 'ask (confirm first)'), { value: 'ask' }),
+      Object.assign(el('option', '', 'manual (human only)'), { value: 'manual' })
+    );
+    autoSel.value = existing.autonomy || 'auto';
+    const hopsIn = document.createElement('input');
+    hopsIn.type = 'number';
+    hopsIn.min = '1';
+    hopsIn.max = '50';
+    hopsIn.value = String(existing.max_a2a_hops || 6);
+    const bcastIn = document.createElement('input');
+    bcastIn.type = 'checkbox';
+    bcastIn.checked = existing.human_broadcast !== false;
+    const status = el('span', 'muted-xs', '');
+    const saveBtn = el('button', 'btn small', 'Save policy');
+    saveBtn.type = 'submit';
+    const form = el('form', 'insp-policy-form',
+      el('label', '', 'Autonomy mode', autoSel),
+      el('label', '', 'Max consecutive A2A hops', hopsIn),
+      el('label', 'insp-check', bcastIn, 'Enable human broadcasts'),
+      saveBtn,
+      status
+    );
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      saveBtn.disabled = true;
+      status.textContent = 'Saving…';
+      try {
+        await api(`./api/projects/${encodeURIComponent(project)}/threads/${encodeURIComponent(threadId)}/policy`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            autonomy: autoSel.value,
+            max_a2a_hops: Math.max(1, Number(hopsIn.value) || 6),
+            human_broadcast: bcastIn.checked,
+          }),
+        });
+        status.textContent = 'Saved.';
+      } catch (err) {
+        status.textContent = err.message.includes('404') || err.message.includes('405')
+          ? 'VPS policy route not live yet.'
+          : `Error: ${err.message}`;
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+    group.append(form);
+    return group;
+  }
+
+  function renderSessionsView() {
+    if (!overview) return;
+    const c = overview.counts || {};
     const items = [
       ['Projects', c.projects || 0, ''],
       ['Active sessions', c.active_sessions || 0, ''],
       ['Needs input', c.needs_input || 0, c.needs_input ? 'warn' : ''],
       ['Blocked', c.blocked_sessions || 0, c.blocked_sessions ? 'bad' : ''],
       ['Unread', c.unread || 0, c.unread ? 'warn' : ''],
-      ['Locks', c.active_locks || 0, ''],
+      ['Locks', allLocks().length, ''],
     ];
-    $('stats-row').replaceChildren(
-      ...items.map(([label, val, cls]) => el('div', `stat-card ${cls}`, el('strong', '', val), el('span', 'muted', label)))
-    );
-    $('locks-badge').textContent = String(c.active_locks || 0);
-    const parts = [`${c.active_sessions || 0} active`];
-    if (c.needs_input) parts.push(`${c.needs_input} needs input`);
-    if (c.blocked_sessions) parts.push(`${c.blocked_sessions} blocked`);
-    if (c.unread) parts.push(`${c.unread} unread`);
-    $('summary').textContent = `${parts.join(' · ')} · updated ${new Date().toLocaleTimeString()}`;
-    const alertCount = (c.blocked_sessions || 0) + (c.needs_input || 0);
-    document.title = `${alertCount ? `(${alertCount}) ` : ''}Agent Bus Hub`;
-  }
+    $('stats-row').replaceChildren(...items.map(([label, val, cls]) => el('div', `stat-card ${cls}`, el('strong', '', val), el('span', 'muted-xs', label))));
 
-  function renderAttention(data) {
-    const list = data.attention || [];
-    const box = $('attention-strip');
-    if (!list.length) {
-      box.hidden = true;
-      box.replaceChildren();
-      return;
-    }
-    box.hidden = false;
-    const chips = list.slice(0, 12).map((a) => {
-      const chip = el(
-        'button',
-        `attention-chip ${a.severity === 'blocked' ? 'blocked' : ''}`,
-        `${a.severity.toUpperCase()} · ${a.project} · ${a.agent}: ${a.title}`
+    const alerts = overview.attention || [];
+    const abox = $('attention-strip');
+    if (!alerts.length) {
+      abox.hidden = true;
+      abox.replaceChildren();
+    } else {
+      abox.hidden = false;
+      abox.replaceChildren(
+        el('strong', '', `Attention required (${alerts.length})`),
+        el('div', 'attention-list', ...alerts.slice(0, 12).map((a) => {
+          const chip = el('button', `attention-chip${a.severity === 'blocked' ? ' blocked' : ''}`, `${a.severity.toUpperCase()} · ${a.project} · ${a.agent}: ${a.title}`);
+          chip.type = 'button';
+          chip.addEventListener('click', () => {
+            if (a.type === 'session') {
+              const sess = overview.sessions.find((s) => s.project === a.project && s.session_id === a.session_id);
+              if (sess) openControlDialog(sess);
+            } else {
+              selectConversation(a.project, a.thread_id || 'general');
+            }
+          });
+          return chip;
+        }))
       );
-      chip.type = 'button';
-      chip.addEventListener('click', () => {
-        currentProject = a.project;
-        syncProjectSelects(data.projects || []);
-        if (a.type === 'session') {
-          openControlDialog(data.sessions.find((s) => s.project === a.project && s.session_id === a.session_id));
-        } else {
-          activeThread = a.thread_id || '';
-          switchTab('threads');
-          loadProjectDetails();
-        }
-      });
-      return chip;
-    });
-    box.replaceChildren(el('strong', '', `Attention required (${list.length})`), el('div', 'attention-list', ...chips));
-  }
-
-  function renderConnectedAgents(data) {
-    const agents = data.connected_agents || [];
-    const wrap = $('connected-agents-wrap');
-    const strip = $('connected-agents');
-    if (!agents.length) {
-      wrap.hidden = true;
-      strip.replaceChildren();
-      return;
     }
-    wrap.hidden = false;
-    strip.replaceChildren(...agents.map((a) => {
-      const chip = el('span', `agent-chip ${a.online ? 'online' : 'offline'}`, `${a.agent} · ${ageLabel(a.age_sec)}`);
-      const detail = [a.last_action, a.last_project].filter(Boolean).join(' · ');
-      if (detail) chip.title = detail;
-      return chip;
-    }));
-  }
 
-  function renderSessions(data) {
-    const filter = $('session-filter').value || 'all';
-    const sessions = (data.sessions || []).filter((s) => filter === 'all' || s.project === filter);
+    const sessions = overview.sessions || [];
     if (!sessions.length) {
-      $('sessions-grid').replaceChildren(
-        el('p', 'muted', 'No ongoing sessions reported yet. Agents report sessions via heartbeat_session or --cli session-heartbeat.')
-      );
+      $('sessions-grid').replaceChildren(el('p', 'muted', 'No ongoing agent sessions reported yet.'));
       return;
     }
     $('sessions-grid').replaceChildren(...sessions.map((s) => {
       const cls = `card${s.state === 'blocked' ? ' blocked' : s.needs_input ? ' needs-input' : ''}${s.stale ? ' stale' : ''}`;
-      const controlBtn = el('button', 'btn small', 'Control');
-      controlBtn.addEventListener('click', () => openControlDialog(s));
-      const openBtn = el('button', 'btn small quiet', 'Open project');
-      openBtn.addEventListener('click', () => {
-        currentProject = s.project;
-        activeThread = s.task || '';
-        syncProjectSelects(data.projects || []);
-        switchTab('threads');
-        loadProjectDetails();
-      });
-      const quickPause = el('button', 'btn small quiet', s.state === 'paused' ? 'Resume' : 'Pause');
-      quickPause.addEventListener('click', async () => {
-        const action = s.state === 'paused' ? 'resume' : 'pause';
+      const ctrl = el('button', 'btn small', 'Control');
+      ctrl.addEventListener('click', () => openControlDialog(s));
+      const pause = el('button', 'btn small ghost', s.state === 'paused' ? 'Resume' : 'Pause');
+      pause.addEventListener('click', async () => {
         try {
           await api(`./api/projects/${encodeURIComponent(s.project)}/sessions/${encodeURIComponent(s.session_id)}/control`, {
             method: 'POST',
-            body: JSON.stringify({ action }),
+            body: JSON.stringify({ action: s.state === 'paused' ? 'resume' : 'pause' }),
           });
           await refreshAll();
         } catch (err) {
           showError(err.message);
         }
+      });
+      const openChat = el('button', 'btn small ghost', 'Open chat');
+      openChat.addEventListener('click', () => {
+        const board = boards.get(s.project);
+        const fallback = (board && board.messages && board.messages.length) ? board.messages[board.messages.length - 1].thread_id : 'general';
+        selectConversation(s.project, s.task || fallback);
       });
       return el(
         'article',
         cls,
-        el(
-          'div',
-          'card-top',
-          el('div', '', el('h3', '', s.label || s.session_id), el('div', 'muted', `${s.agent} · ${s.project}${s.host ? ` · ${s.host}` : ''}`)),
+        el('div', 'card-top',
+          el('div', '', el('h3', '', s.label || s.session_id), el('div', 'muted-xs', `${s.agent} · ${s.project}${s.host ? ` · ${s.host}` : ''}`)),
           el('span', `status-tag status-${s.state}`, s.stale ? `${s.state} (stale)` : s.state)
         ),
-        s.task ? el('div', 'muted', `Task: ${s.task}`) : null,
-        s.summary ? el('p', '', s.summary) : null,
-        s.pending_action ? el('div', 'muted', `Queued: ${s.pending_action}${s.pending_note ? ` — ${s.pending_note}` : ''}`) : null,
-        el('div', 'muted', `Heartbeat ${ageLabel(s.age_sec)}${s.needs_input ? ' · Needs input' : ''}`),
-        el('div', 'card-actions', controlBtn, quickPause, openBtn)
+        s.summary ? el('p', 'muted', s.summary) : null,
+        s.pending_action ? el('div', 'muted-xs', `Queued: ${s.pending_action}${s.pending_note ? ` — ${s.pending_note}` : ''}`) : null,
+        el('div', 'muted-xs', `Heartbeat ${ageLabel(s.age_sec)} ago${s.needs_input ? ' · Needs input' : ''}`),
+        el('div', 'card-actions', ctrl, pause, openChat)
       );
     }));
   }
 
-  function renderProjects(data) {
-    const projects = data.projects || [];
-    if (!projects.length) {
-      $('projects-grid').replaceChildren(el('p', 'muted', 'No project buses found on this server yet.'));
-      return;
-    }
-    $('projects-grid').replaceChildren(...projects.map((p) => {
-      const openBtn = el('button', 'btn small', 'Open threads');
-      openBtn.addEventListener('click', () => {
-        currentProject = p.slug;
-        activeThread = p.latest_message ? p.latest_message.thread_id : '';
-        syncProjectSelects(projects);
-        switchTab('threads');
-        loadProjectDetails();
+  async function forceUnlock(project, resource) {
+    if (!confirm(`Force unlock "${resource}" in ${project}?`)) return;
+    try {
+      await api(`./api/projects/${encodeURIComponent(project)}/unlock`, {
+        method: 'POST',
+        body: JSON.stringify({ resource, force: true }),
       });
-      const presLine = (p.presence || []).map((x) => `${x.agent}: ${x.state}`).join(' · ');
-      return el(
-        'article',
-        `card${p.blocked ? ' blocked' : p.needs_input ? ' needs-input' : ''}`,
-        el(
-          'div',
-          'card-top',
-          el('h3', '', p.slug),
-          el('span', 'muted', `${p.active_sessions} sessions · ${p.unread} unread · ${p.active_locks} locks`)
-        ),
-        presLine ? el('div', 'muted', presLine) : null,
-        p.latest_message
-          ? el('p', 'muted', `Latest: [${p.latest_message.kind}] ${p.latest_message.from} → ${p.latest_message.to}: ${p.latest_message.subject}`)
-          : el('p', 'muted', 'No messages yet.'),
-        el('div', 'card-actions', openBtn)
-      );
-    }));
+      await refreshAll();
+    } catch (err) {
+      showError(err.message);
+    }
   }
 
-  function renderThreads() {
-    if (!currentBoard) return;
-    const threads = currentBoard.threads || [];
-    if (!activeThread && threads.length) activeThread = threads[0].thread_id;
-
-    $('thread-list').replaceChildren(
-      ...(threads.length
-        ? threads.map((t) => {
-            const btn = el(
-              'button',
-              `thread-item${t.thread_id === activeThread ? ' active' : ''}`,
-              el('div', '', t.thread_id),
-              el('div', 'thread-item-sub', el('span', '', `${t.latest_from}: ${t.latest_subject.slice(0, 34)}`), el('span', '', `${t.message_count}`))
-            );
-            btn.type = 'button';
-            btn.addEventListener('click', () => {
-              activeThread = t.thread_id;
-              $('comp-thread').value = t.thread_id;
-              writeRoute(true);
-              renderThreads();
-            });
-            return btn;
-          })
-        : [el('p', 'muted', 'No threads yet.')])
-    );
-
-    const msgs = (currentBoard.messages || []).filter((m) => m.thread_id === activeThread).slice().reverse();
-    $('thread-title').textContent = activeThread || 'New thread';
-    $('thread-meta').textContent = `${msgs.length} message(s)`;
-    $('comp-thread').value = activeThread || 'general';
-
-    $('message-feed').replaceChildren(
-      ...(msgs.length
-        ? msgs.map((m) => {
-            const bodyEl = el('div', 'msg-body');
-            appendMessageBodyWithMentions(bodyEl, m.body);
-            const replyBtn = el('button', 'msg-reply-btn', `Reply to ${m.from}`);
-            replyBtn.type = 'button';
-            replyBtn.addEventListener('click', () => {
-              syncRecipientDropdown();
-              const sel = $('comp-to');
-              if ([...sel.options].some((o) => o.value === m.from)) sel.value = m.from;
-              $('comp-thread').value = m.thread_id;
-              $('comp-subject').value = m.subject.startsWith('Re:') ? m.subject : `Re: ${m.subject}`;
-              $('comp-body').focus();
-            });
-            return el(
-              'article',
-              'msg-card',
-              el('div', 'msg-head', el('span', '', `#${m.id} · [${m.kind}] · ${m.from} → ${m.to}`), el('span', '', fmtTime(m.created_at))),
-              el('div', 'msg-subject', m.subject),
-              bodyEl,
-              m.refs && m.refs.length ? el('div', 'msg-refs', `Refs: ${m.refs.join(', ')}`) : null,
-              el('div', 'msg-actions', replyBtn)
-            );
-          })
-        : [el('p', 'muted', 'No messages in this thread yet.')])
-    );
-  }
-
-  function renderLocks() {
-    const locks = (currentBoard && currentBoard.active_locks) || [];
+  function renderLocksView() {
+    const locks = allLocks();
     if (!locks.length) {
-      $('locks-list').replaceChildren(el('p', 'muted', `No active locks in ${currentProject || 'project'}.`));
+      $('locks-list').replaceChildren(el('p', 'muted', 'No active locks across any project.'));
       return;
     }
     $('locks-list').replaceChildren(...locks.map((lk) => {
       const btn = el('button', 'btn small danger', 'Force unlock');
-      btn.addEventListener('click', async () => {
-        if (!confirm(`Force unlock "${lk.resource}" held by ${lk.owner}?`)) return;
-        try {
-          await api(`./api/projects/${encodeURIComponent(currentProject)}/unlock`, {
-            method: 'POST',
-            body: JSON.stringify({ resource: lk.resource, force: true }),
-          });
-          await refreshAll();
-        } catch (err) {
-          showError(err.message);
-        }
-      });
-      return el(
-        'div',
-        'row-item',
-        el('div', '', el('strong', '', lk.resource), el('div', 'muted', `Owner: ${lk.owner} · ${lk.reason} · expires in ${lk.expires_in_min}m`)),
+      btn.addEventListener('click', () => forceUnlock(lk.project, lk.resource));
+      return el('div', 'row-item',
+        el('div', '', el('strong', '', lk.resource), el('div', 'muted-xs', `${lk.project} · owner: ${lk.owner} · ${lk.reason} · ${lk.expires_in_min}m left`)),
         btn
       );
     }));
@@ -543,30 +807,23 @@
       return;
     }
     $('log-list').replaceChildren(...filtered.map((ev) =>
-      el(
-        'div',
-        'row-item',
-        el('div', '', el('strong', '', `${ev.event_type} · ${ev.agent}`), el('div', 'muted', ev.summary)),
-        el('span', 'muted', fmtTime(ev.created_at))
+      el('div', 'row-item',
+        el('div', '', el('strong', '', `${ev.event_type} · ${ev.agent}`), el('div', 'muted-xs', ev.summary)),
+        el('span', 'muted-xs', fmtFullTime(ev.created_at))
       )
     ));
   }
 
-  async function loadProjectDetails() {
-    if (!currentProject) return;
+  async function loadLogs() {
+    const slug = logProject || currentProject;
+    if (!slug) return;
     try {
-      const [board, evData] = await Promise.all([
-        api(`./api/projects/${encodeURIComponent(currentProject)}/board`),
-        api(`./api/projects/${encodeURIComponent(currentProject)}/events?limit=200`).catch(() => ({ events: [] })),
-      ]);
-      currentBoard = board;
-      currentEvents = evData.events || [];
-      syncRecipientDropdown();
-      renderThreads();
-      renderLocks();
+      const data = await api(`./api/projects/${encodeURIComponent(slug)}/events?limit=200`);
+      currentEvents = data.events || [];
       renderLogs();
-    } catch (err) {
-      showError(err.message);
+    } catch {
+      currentEvents = [];
+      renderLogs();
     }
   }
 
@@ -574,19 +831,45 @@
     try {
       overview = await api('./api/overview');
       showError('');
-      syncProjectSelects(overview.projects || []);
-      syncRecipientDropdown();
-      renderStats(overview);
-      renderAttention(overview);
-      renderConnectedAgents(overview);
-      renderSessions(overview);
-      renderProjects(overview);
-      if (currentProject) await loadProjectDetails();
+      const slugs = (overview.projects || []).map((p) => p.slug);
+      const results = await Promise.all(
+        slugs.map((slug) =>
+          api(`./api/projects/${encodeURIComponent(slug)}/board`).then((b) => [slug, b]).catch(() => [slug, null])
+        )
+      );
+      const next = new Map();
+      for (const [slug, b] of results) if (b) next.set(slug, b);
+      boards = next;
+
+      // Auto-select most recent conversation on first load if none chosen
+      if (!currentProject || !activeThread) {
+        const convs = allConversations();
+        if (convs.length) {
+          if (!currentProject) currentProject = convs[0].project;
+          if (!activeThread) {
+            const match = convs.find((c) => c.project === currentProject) || convs[0];
+            currentProject = match.project;
+            activeThread = match.thread_id;
+          }
+        }
+      }
+
+      syncProjectSelects();
+      syncRecipientSelects();
+      renderAgentsStrip();
+      renderSidebarConversations();
+      renderChat(false);
+      renderInspector();
+      renderSessionsView();
+      renderLocksView();
+      if (activeView === 'log') await loadLogs();
+      document.title = `${(overview.counts?.blocked_sessions || 0) + (overview.counts?.needs_input || 0) ? `(${(overview.counts?.blocked_sessions || 0) + (overview.counts?.needs_input || 0)}) ` : ''}Agent Bus Hub`;
     } catch (err) {
       showError(`Refresh failed: ${err.message}`);
     }
   }
 
+  // -------------------- Dialogs --------------------
   async function openPairDialog() {
     $('pair-error').textContent = '';
     $('pair-qr').replaceChildren();
@@ -596,35 +879,28 @@
     $('pair-dialog').showModal();
     await Promise.all([generatePairCode(), loadDevices()]);
   }
-
   async function generatePairCode() {
     $('pair-error').textContent = '';
     try {
       const data = await api('./api/pairing-code', { method: 'POST', body: '{}' });
       activePairUrl = data.pairUrl || '';
-      const openLink = $('open-pair-url');
-      if (openLink) {
-        openLink.href = activePairUrl || '#';
-        openLink.hidden = !activePairUrl;
-      }
+      const link = $('open-pair-url');
+      link.href = activePairUrl || '#';
+      link.hidden = !activePairUrl;
       $('pair-code').textContent = data.formattedCode || data.code;
       $('pair-server').textContent = (data.servers && data.servers[0]) || location.origin;
-      $('pair-expiry').textContent = `Single-use code · expires ${new Date(data.expiresAt).toLocaleTimeString()}`;
-      if (data.qrSvg) {
-        $('pair-qr').innerHTML = data.qrSvg; // generated by our own backend
-      } else {
-        $('pair-qr').replaceChildren(el('p', 'muted', 'Install qrencode or Python qrcode on the server to display inline QR. Use the code or copy link below.'));
-      }
+      $('pair-expiry').textContent = `Single-use · expires ${new Date(data.expiresAt).toLocaleTimeString()}`;
+      if (data.qrSvg) $('pair-qr').innerHTML = data.qrSvg; // backend-generated SVG
+      else $('pair-qr').replaceChildren(el('p', 'muted-xs', 'No QR generator on server. Use the code or copy link below.'));
     } catch (err) {
       $('pair-error').textContent = err.message;
     }
   }
-
   async function loadDevices() {
     try {
       const { devices } = await api('./api/devices');
       if (!devices.length) {
-        $('devices-list').replaceChildren(el('p', 'muted', 'No paired devices yet.'));
+        $('devices-list').replaceChildren(el('p', 'muted-xs', 'No paired devices yet.'));
         return;
       }
       $('devices-list').replaceChildren(...devices.map((d) => {
@@ -638,20 +914,14 @@
             $('pair-error').textContent = err.message;
           }
         });
-        return el(
-          'div',
-          'row-item compact',
-          el('div', '', el('strong', '', d.name), el('div', 'muted', `${d.platform} · last seen ${fmtTime(d.last_seen_at)}`)),
-          rm
-        );
+        return el('div', 'row-item compact', el('div', '', el('strong', '', d.name), el('div', 'muted-xs', `${d.platform} · ${fmtFullTime(d.last_seen_at)}`)), rm);
       }));
     } catch (err) {
-      $('devices-list').replaceChildren(el('p', 'muted', `Could not load devices: ${err.message}`));
+      $('devices-list').replaceChildren(el('p', 'muted-xs', err.message));
     }
   }
 
   function openControlDialog(session) {
-    if (!session) return;
     controlTarget = session;
     $('control-meta').textContent = `${session.agent} · ${session.project} · ${session.label || session.session_id} (${session.state})`;
     $('control-action').value = session.state === 'paused' ? 'resume' : 'nudge';
@@ -660,82 +930,144 @@
     $('control-dialog').showModal();
   }
 
+  // -------------------- Live updates --------------------
   function connectSse() {
     if (sse) sse.close();
     const pill = $('live-pill');
     try {
       sse = new EventSource('./api/events/stream');
-      sse.addEventListener('ready', () => {
-        pill.textContent = '● Live';
-        pill.className = 'pill live-on';
-      });
-      sse.addEventListener('update', () => {
-        refreshAll();
-      });
-      sse.onerror = () => {
-        pill.textContent = '○ Polling';
-        pill.className = 'pill live-off';
-      };
+      sse.addEventListener('ready', () => { pill.textContent = '● Live'; pill.className = 'live-status on'; });
+      sse.addEventListener('update', () => refreshAll());
+      sse.onerror = () => { pill.textContent = '○ Polling'; pill.className = 'live-status off'; };
     } catch {
       pill.textContent = '○ Polling';
-      pill.className = 'pill live-off';
+      pill.className = 'live-status off';
     }
   }
-
   function startPolling() {
     clearInterval(pollTimer);
-    pollTimer = setInterval(() => {
-      if (!document.hidden) refreshAll();
-    }, 10000);
+    pollTimer = setInterval(() => { if (!document.hidden) refreshAll(); }, 10000);
   }
 
-  // Event bindings
-  document.querySelectorAll('.tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
-  $('session-filter').addEventListener('change', () => overview && renderSessions(overview));
-  for (const id of ['project-select', 'locks-project-select', 'log-project-select']) {
-    $(id).addEventListener('change', (e) => {
-      currentProject = e.target.value;
-      activeThread = '';
-      $('comp-thread').value = 'general';
-      if (overview) syncProjectSelects(overview.projects || []);
-      writeRoute(true);
-      loadProjectDetails();
-    });
+  // -------------------- Composer autosize & submit --------------------
+  const compBody = $('comp-body');
+  function autosizeComposer() {
+    compBody.style.height = 'auto';
+    compBody.style.height = `${Math.min(compBody.scrollHeight, 180)}px`;
   }
-  $('new-thread-btn').addEventListener('click', () => {
-    activeThread = '';
-    $('comp-thread').value = `topic-${Date.now().toString(36).slice(-4)}`;
-    $('thread-title').textContent = 'New thread';
-    $('comp-subject').focus();
-  });
-  $('composer-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!currentProject) return;
+  async function submitMessage() {
+    if (!currentProject || !activeThread) {
+      $('composer-status').textContent = 'Select or create a chat first.';
+      return;
+    }
+    const text = compBody.value.trim();
+    if (!text) return;
+    const rawSubj = $('comp-subject').value.trim();
+    const autoSubj = text.split('\n')[0].replace(/[$\\`]/g, '').slice(0, 72) || 'Message';
     const refs = $('comp-refs').value.split(',').map((s) => s.trim()).filter(Boolean);
-    const body = {
-      agent: 'deepak',
-      to: $('comp-to').value.trim() || 'all',
-      thread_id: $('comp-thread').value.trim() || 'general',
-      kind: $('comp-kind').value,
-      subject: $('comp-subject').value.trim(),
-      body: $('comp-body').value.trim(),
-      refs,
-    };
+    const sendBtn = $('comp-send-btn');
+    sendBtn.disabled = true;
     try {
       const res = await api(`./api/projects/${encodeURIComponent(currentProject)}/messages`, {
         method: 'POST',
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          agent: 'deepak',
+          to: $('comp-to').value || 'all',
+          thread_id: activeThread,
+          kind: $('comp-kind').value,
+          subject: rawSubj || autoSubj,
+          body: text,
+          refs,
+        }),
       });
-      activeThread = res.thread_id;
+      compBody.value = '';
       $('comp-subject').value = '';
-      $('comp-body').value = '';
       $('comp-refs').value = '';
+      replyTarget = null;
+      updateReplyBar();
+      autosizeComposer();
+      updateLatexPreview();
       $('composer-status').textContent = `Sent #${res.id}`;
+      setTimeout(() => { if ($('composer-status').textContent === `Sent #${res.id}`) $('composer-status').textContent = ''; }, 2500);
       await refreshAll();
+      renderChat(true);
     } catch (err) {
       $('composer-status').textContent = `Error: ${err.message}`;
+    } finally {
+      sendBtn.disabled = false;
+    }
+  }
+
+  // -------------------- Event bindings --------------------
+  document.querySelectorAll('.nav-row').forEach((btn) => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+  $('menu-btn').addEventListener('click', openSidebar);
+  document.querySelectorAll('.js-open-menu').forEach((btn) => btn.addEventListener('click', openSidebar));
+  $('drawer-backdrop').addEventListener('click', closeDrawers);
+
+  $('toggle-inspector-btn').addEventListener('click', () => {
+    inspectorOpen = !inspectorOpen;
+    $('inspector').hidden = !inspectorOpen;
+    if (inspectorOpen) renderInspector();
+  });
+  $('close-inspector-btn').addEventListener('click', () => {
+    inspectorOpen = false;
+    $('inspector').hidden = true;
+  });
+  $('attention-btn').addEventListener('click', () => switchView('sessions'));
+
+  $('sidebar-search').addEventListener('input', renderSidebarConversations);
+  $('project-filter').addEventListener('change', renderSidebarConversations);
+
+  $('message-feed').addEventListener('scroll', () => {
+    if (isNearBottom($('message-feed'))) $('scroll-bottom-btn').hidden = true;
+  });
+  $('scroll-bottom-btn').addEventListener('click', () => {
+    const f = $('message-feed');
+    f.scrollTop = f.scrollHeight;
+    $('scroll-bottom-btn').hidden = true;
+  });
+
+  $('composer-form').addEventListener('submit', (e) => { e.preventDefault(); submitMessage(); });
+  compBody.addEventListener('input', () => { autosizeComposer(); updateLatexPreview(); });
+  compBody.addEventListener('keydown', (e) => {
+    if (mentionState && !mentionPopup.hidden) return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submitMessage();
     }
   });
+  $('composer-reply-clear').addEventListener('click', () => { replyTarget = null; updateReplyBar(); });
+  $('toggle-meta-btn').addEventListener('click', () => {
+    metaOpen = !metaOpen;
+    $('composer-meta').hidden = !metaOpen;
+    $('toggle-meta-btn').classList.toggle('active', metaOpen);
+  });
+  $('toggle-preview-btn').addEventListener('click', () => {
+    previewOn = !previewOn;
+    $('toggle-preview-btn').classList.toggle('active', previewOn);
+    updateLatexPreview();
+  });
+
+  $('new-session-btn').addEventListener('click', () => {
+    $('ns-error').textContent = '';
+    $('ns-thread').value = `chat-${Date.now().toString(36).slice(-4)}`;
+    syncProjectSelects();
+    syncRecipientSelects();
+    $('new-session-dialog').showModal();
+  });
+  $('ns-cancel').addEventListener('click', () => $('new-session-dialog').close());
+  $('new-session-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const proj = $('ns-project').value.trim();
+    const tid = $('ns-thread').value.trim();
+    if (!proj || !tid) { $('ns-error').textContent = 'Project and session ID are required.'; return; }
+    $('comp-to').value = $('ns-to').value || 'all';
+    $('new-session-dialog').close();
+    selectConversation(proj, tid, true);
+    compBody.focus();
+  });
+
+  $('log-project-select').addEventListener('change', (e) => { logProject = e.target.value; writeRoute(true); loadLogs(); });
   $('log-search').addEventListener('input', renderLogs);
   $('log-type').addEventListener('change', renderLogs);
   $('export-log-btn').addEventListener('click', () => {
@@ -743,7 +1075,7 @@
     const blob = new Blob([lines], { type: 'application/x-ndjson' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `agent-bus-${currentProject || 'events'}.jsonl`;
+    a.download = `agent-bus-${logProject || 'events'}.jsonl`;
     a.click();
     URL.revokeObjectURL(a.href);
   });
@@ -755,7 +1087,7 @@
     try {
       await navigator.clipboard.writeText(activePairUrl);
       $('copy-pair-url').textContent = 'Copied';
-      setTimeout(() => { $('copy-pair-url').textContent = 'Copy pair link'; }, 1500);
+      setTimeout(() => { $('copy-pair-url').textContent = 'Copy link'; }, 1500);
     } catch {
       prompt('Copy pairing link:', activePairUrl);
     }
@@ -769,10 +1101,7 @@
     try {
       await api(`./api/projects/${encodeURIComponent(controlTarget.project)}/sessions/${encodeURIComponent(controlTarget.session_id)}/control`, {
         method: 'POST',
-        body: JSON.stringify({
-          action: $('control-action').value,
-          note: $('control-note').value.trim(),
-        }),
+        body: JSON.stringify({ action: $('control-action').value, note: $('control-note').value.trim() }),
       });
       $('control-dialog').close();
       await refreshAll();
@@ -787,26 +1116,34 @@
     location.reload();
   });
 
-  bindMentionInput($('comp-body'));
+  bindMentionInput(compBody);
   bindMentionInput($('control-note'));
 
+  const katexScript = $('katex-js');
+  if (katexScript) {
+    katexScript.addEventListener('load', () => {
+      if (boards.size) renderChat(false);
+      updateLatexPreview();
+    });
+  }
+
   window.addEventListener('hashchange', () => {
-    const route = parseRoute();
-    if (route.project) currentProject = route.project;
-    if (route.thread) activeThread = route.thread;
-    switchTab(route.tab, false);
-    if (overview) {
-      syncProjectSelects(overview.projects || []);
-      loadProjectDetails();
-    }
+    const r = parseRoute();
+    if (r.project) currentProject = r.project;
+    if (r.thread) activeThread = r.thread;
+    if (r.view === 'log' && r.project) logProject = r.project;
+    switchView(r.view, false);
+    renderSidebarConversations();
+    renderChat(true);
+    renderInspector();
   });
 
-  // Restore initial route from URL hash before first render
-  const initialRoute = parseRoute();
-  if (initialRoute.project) currentProject = initialRoute.project;
-  if (initialRoute.thread) activeThread = initialRoute.thread;
-  switchTab(initialRoute.tab, false);
-  syncRecipientDropdown();
+  // Boot
+  const initial = parseRoute();
+  if (initial.project) currentProject = initial.project;
+  if (initial.thread) activeThread = initial.thread;
+  if (initial.view === 'log' && initial.project) logProject = initial.project;
+  switchView(initial.view, false);
 
   refreshAll();
   connectSse();

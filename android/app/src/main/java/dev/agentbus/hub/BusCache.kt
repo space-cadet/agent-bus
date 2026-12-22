@@ -149,6 +149,27 @@ object BusCache {
             }
         }
 
+        val instArr = root.optJSONArray("instances")
+        val instances = buildList {
+            if (instArr != null) {
+                for (i in 0 until instArr.length()) {
+                    val o = instArr.optJSONObject(i) ?: continue
+                    val caps = o.optJSONObject("capabilities")
+                    val st = o.optString("state")
+                    add(
+                        AgentInstance(
+                            instanceId = o.optString("instance_id"),
+                            agent = o.optString("agent"),
+                            location = o.optString("location"),
+                            online = o.optBoolean("online", st != "offline"),
+                            wakeMode = caps?.optString("wake_mode").orEmpty(),
+                            autonomy = o.optString("autonomy"),
+                        )
+                    )
+                }
+            }
+        }
+
         return OverviewSnapshot(
             generatedAt = root.optString("generated_at"),
             receivedAt = receivedAt,
@@ -158,6 +179,7 @@ object BusCache {
             attention = attention,
             unreadMessages = unreadMessages,
             connectedAgents = connectedAgents,
+            instances = instances,
         )
     }
 
@@ -177,6 +199,22 @@ object BusCache {
             if (msgArr != null) {
                 for (i in 0 until msgArr.length()) {
                     val o = msgArr.optJSONObject(i) ?: continue
+                    val delArr = o.optJSONArray("deliveries")
+                    val deliveries = buildList {
+                        if (delArr != null) {
+                            for (j in 0 until delArr.length()) {
+                                val d = delArr.optJSONObject(j) ?: continue
+                                add(
+                                    MessageDelivery(
+                                        agent = d.optString("agent"),
+                                        instanceId = d.optString("instance_id"),
+                                        state = d.optString("state", "sent"),
+                                        error = d.optString("error"),
+                                    )
+                                )
+                            }
+                        }
+                    }
                     add(
                         BusMessage(
                             id = o.optInt("id"),
@@ -187,6 +225,7 @@ object BusCache {
                             subject = o.optString("subject"),
                             body = o.optString("body"),
                             createdAt = o.optString("created_at"),
+                            deliveries = deliveries,
                         )
                     )
                 }

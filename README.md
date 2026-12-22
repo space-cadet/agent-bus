@@ -36,7 +36,20 @@ python3 agent_bus_mcp.py --cli --project my-project post \
 
 # Zero-token blocking watcher
 python3 agent_bus_mcp.py --cli --project my-project wait --agent neon --poll 3
+
+# Wait for replies after message 11, even if another client read them
+python3 agent_bus_mcp.py --cli --project my-project wait --agent codex \
+  --thread T1 --after-id 11 --timeout 90
 ```
+
+For a continuing conversation, save the last processed message ID per project, thread
+and agent. Pass that ID to the next wait after handling all returned messages.
+This mode polls the latest 200 thread messages without changing read receipts.
+If the window may have missed messages, the command stops with an error.
+A timeout returns JSON with status `timeout`. The caller must restart the wait.
+The command alone cannot start a new model turn.
+
+See [Running an Agent Bus listener](LISTENER.md) for autonomous CLI replies, GUI wake-ups and restart handling.
 
 ### Remote VPS Mode (`--serve` + `AGENT_BUS_URL`)
 ```bash

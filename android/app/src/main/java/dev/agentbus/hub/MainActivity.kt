@@ -8,31 +8,44 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import dev.agentbus.hub.Ui.add
 
 class MainActivity : Activity() {
+    private data class ChatEntry(
+        val project: String,
+        val threadId: String,
+        val count: Int,
+        val latestFrom: String,
+        val latestPreview: String,
+        val latestAt: String,
+    )
+
     private lateinit var statusLine: TextView
     private lateinit var connectCard: LinearLayout
     private lateinit var contentBox: LinearLayout
     private lateinit var statsRow: LinearLayout
     private lateinit var agentsLine: TextView
     private lateinit var attentionBox: LinearLayout
+    private lateinit var tabChats: TextView
     private lateinit var tabSessions: TextView
     private lateinit var tabProjects: TextView
     private lateinit var listBox: LinearLayout
 
-    private var activeTab = "sessions"
+    private var activeTab = "chats"
     private var lastSnapshot: OverviewSnapshot? = null
+    private var chatEntries: List<ChatEntry> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val (col, bar) = Ui.screen(this, "Agent Bus", back = false)
+        bar.addView(Ui.iconButton(this, "+") { showNewChatDialog() })
         bar.addView(Ui.iconButton(this, "⟳") { syncAndRender() })
         bar.addView(
             Ui.button(this, "Setup") { startActivity(Intent(this, SetupActivity::class.java)) },
@@ -44,7 +57,7 @@ class MainActivity : Activity() {
 
         connectCard = Ui.card(this).apply {
             add(Ui.text(context, "Pair with Agent Bus Hub", 16f, bold = true))
-            add(Ui.text(context, "Monitor ongoing sessions, reply to threads, and control agents across projects.", 13f, R.color.app_dim), top = 6)
+            add(Ui.text(context, "Chat with agents across projects with LaTeX math, live presence, and session controls.", 13f, R.color.app_dim), top = 6)
             add(Ui.button(context, "Connect", primary = true) { Pairing.ask(this@MainActivity) { syncAndRender() } }, top = 14)
         }
         col.add(connectCard, top = 14)
@@ -59,9 +72,8 @@ class MainActivity : Activity() {
         contentBox.add(agentsLine, top = 8)
 
         attentionBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        contentBox.add(attentionBox, top = 14)
+        contentBox.add(attentionBox, top = 12)
 
-        // Clean segmented tab switcher (Sessions | Projects)
         val tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             val p = Ui.dp(context, 4)
@@ -72,11 +84,13 @@ class MainActivity : Activity() {
                 setStroke(Ui.dp(context, 1), context.getColor(R.color.app_border))
             }
         }
+        tabChats = makeTab("Chats") { activeTab = "chats"; renderCurrentTab() }
         tabSessions = makeTab("Sessions") { activeTab = "sessions"; renderCurrentTab() }
         tabProjects = makeTab("Projects") { activeTab = "projects"; renderCurrentTab() }
+        tabBar.addView(tabChats, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         tabBar.addView(tabSessions, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         tabBar.addView(tabProjects, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        contentBox.add(tabBar, top = 14)
+        contentBox.add(tabBar, top = 12)
 
         listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         contentBox.add(listBox, top = 12)
@@ -95,9 +109,9 @@ class MainActivity : Activity() {
 
     private fun makeTab(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
-        textSize = 13f
+        textSize = 12.5f
         gravity = Gravity.CENTER
-        setPadding(Ui.dp(context, 10), Ui.dp(context, 8), Ui.dp(context, 10), Ui.dp(context, 8))
+        setPadding(Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8))
         setOnClickListener { onClick() }
     }
 
@@ -135,20 +149,41 @@ class MainActivity : Activity() {
         statusLine.text = "Syncing…"
         Thread {
             val res = AgentBusClient.fetchOverview(applicationContext)
+            val snap = res.getOrNull()
+            val chats = if (snap != null) loadAllChats(snap) else emptyList()
             runOnUiThread {
-                res.onSuccess { snap ->
+                if (snap != null) {
+                    chatEntries = chats
                     Alerts.checkAndNotify(applicationContext, snap)
                     WidgetRenderer.updateAll(applicationContext, snap)
-                    if (!Alerts.hasPermission(this) && !AgentBusClient.promptedNotifications(this)) {
-                        AgentBusClient.markPromptedNotifications(this)
-                        Alerts.requestPermission(this)
-                    }
                     render(snap)
-                }.onFailure {
+                } else {
                     render(BusCache.load(applicationContext))
                 }
             }
         }.start()
+    }
+
+    private fun loadAllChats(snap: OverviewSnapshot): List<ChatEntry> {
+        val entries = mutableListOf<ChatEntry>()
+        for (p in snap.projects) {
+            val board = AgentBusClient.fetchBoard(applicationContext, p.slug).getOrNull() ?: continue
+            val grouped = board.messages.groupBy { it.threadId }
+            for ((tid, msgs) in grouped) {
+                val latest = msgs.maxByOrNull { it.id } ?: continue
+                entries.add(
+                    ChatEntry(
+                        project = p.slug,
+                        threadId = tid,
+                        count = msgs.size,
+                        latestFrom = latest.from,
+                        latestPreview = latest.subject.ifBlank { latest.body },
+                        latestAt = latest.createdAt,
+                    )
+                )
+            }
+        }
+        return entries.sortedByDescending { it.latestAt }
     }
 
     private fun render(snap: OverviewSnapshot?) {
@@ -180,16 +215,26 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = Ui.dp(this@MainActivity, 8) },
             )
         }
-        addStat("${c.activeSessions} active", if (c.activeSessions > 0) R.color.app_green else R.color.app_dim)
+        val liveAgents = if (snap.instances.isNotEmpty()) {
+            snap.instances.count { it.online }
+        } else {
+            snap.connectedAgents.count { it.online }
+        }
+        if (liveAgents > 0) addStat("$liveAgents live", R.color.app_green)
         if (c.blockedSessions > 0) addStat("${c.blockedSessions} blocked", R.color.app_red, filled = true)
         if (c.needsInput > 0) addStat("${c.needsInput} input", R.color.app_amber, filled = true)
         addStat("${c.unread} unread", if (c.unread > 0) R.color.app_amber else R.color.app_dim)
         if (c.activeLocks > 0) addStat("${c.activeLocks} locks", R.color.app_accent)
 
-        if (snap.connectedAgents.isNotEmpty()) {
-            agentsLine.text = "Agents: " + snap.connectedAgents.joinToString("  ·  ") {
-                val dot = if (it.online) "●" else "○"
-                "$dot ${it.agent}"
+        if (snap.instances.isNotEmpty()) {
+            agentsLine.text = snap.instances.joinToString("  ·  ") {
+                val label = if (it.location.isNotBlank()) "${it.agent}@${it.location}" else it.agent
+                "${if (it.online) "●" else "○"} $label"
+            }
+            agentsLine.visibility = View.VISIBLE
+        } else if (snap.connectedAgents.isNotEmpty()) {
+            agentsLine.text = snap.connectedAgents.joinToString("  ·  ") {
+                "${if (it.online) "●" else "○"} ${it.agent}"
             }
             agentsLine.visibility = View.VISIBLE
         } else {
@@ -200,7 +245,7 @@ class MainActivity : Activity() {
             val card = Ui.card(this, R.color.app_amber).apply {
                 add(Ui.text(context, "Needs attention (${snap.attention.size})", 13f, R.color.app_amber, bold = true))
                 for (a in snap.attention.take(3)) {
-                    add(Ui.text(context, "${a.project} · ${a.agent}: ${a.title}", 12.5f, maxLines = 1), top = 5)
+                    add(Ui.text(context, "${a.project} · ${a.agent}: ${a.title}", 12.5f, maxLines = 1), top = 4)
                 }
             }
             attentionBox.add(card)
@@ -209,6 +254,7 @@ class MainActivity : Activity() {
             attentionBox.visibility = View.GONE
         }
 
+        tabChats.text = "Chats (${chatEntries.size})"
         tabSessions.text = "Sessions (${snap.sessions.size})"
         tabProjects.text = "Projects (${snap.projects.size})"
         renderCurrentTab()
@@ -216,17 +262,55 @@ class MainActivity : Activity() {
 
     private fun renderCurrentTab() {
         val snap = lastSnapshot ?: return
+        styleTab(tabChats, activeTab == "chats")
         styleTab(tabSessions, activeTab == "sessions")
         styleTab(tabProjects, activeTab == "projects")
         listBox.removeAllViews()
-        if (activeTab == "sessions") renderSessions(snap) else renderProjects(snap)
+        when (activeTab) {
+            "chats" -> renderChats(snap)
+            "sessions" -> renderSessions(snap)
+            else -> renderProjects(snap)
+        }
+    }
+
+    private fun openChat(project: String, thread: String = "") {
+        val i = Intent(this, ProjectActivity::class.java).putExtra("project", project)
+        if (thread.isNotBlank()) i.putExtra("thread", thread)
+        startActivity(i)
+    }
+
+    private fun renderChats(snap: OverviewSnapshot) {
+        if (chatEntries.isEmpty()) {
+            if (snap.projects.isEmpty()) {
+                listBox.add(Ui.card(this).apply { add(Ui.text(context, "No chats yet. Tap + to start one.", 13f, R.color.app_dim)) })
+            } else {
+                renderProjects(snap)
+            }
+            return
+        }
+        for (c in chatEntries) {
+            val card = Ui.card(this).apply {
+                val topRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(
+                        Ui.text(context, c.threadId, 15f, bold = true, maxLines = 1),
+                        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
+                    )
+                    addView(Ui.pill(context, c.project, R.color.app_accent))
+                }
+                add(topRow)
+                add(Ui.text(context, "${c.latestFrom}: ${c.latestPreview}", 12.5f, R.color.app_dim, maxLines = 1), top = 5)
+                add(Ui.text(context, "${c.count} msg${if (c.count == 1) "" else "s"}", 11f, R.color.app_dim), top = 4)
+                setOnClickListener { openChat(c.project, c.threadId) }
+            }
+            listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
+        }
     }
 
     private fun renderSessions(snap: OverviewSnapshot) {
         if (snap.sessions.isEmpty()) {
-            listBox.add(Ui.card(this).apply {
-                add(Ui.text(context, "No ongoing sessions reported yet.", 13f, R.color.app_dim))
-            })
+            listBox.add(Ui.card(this).apply { add(Ui.text(context, "No ongoing sessions reported yet.", 13f, R.color.app_dim)) })
             return
         }
         for (s in snap.sessions) {
@@ -247,12 +331,7 @@ class MainActivity : Activity() {
                 s.stale -> "STALE"
                 else -> s.state.uppercase()
             }
-            val meta = listOfNotNull(
-                s.agent,
-                s.project,
-                if (s.ageSec > 0) Ui.ago((s.ageSec * 1000).toLong()) else null,
-            ).joinToString(" · ")
-
+            val meta = listOfNotNull(s.agent, s.project, if (s.ageSec > 0) Ui.ago((s.ageSec * 1000).toLong()) else null).joinToString(" · ")
             val card = Ui.card(this, border).apply {
                 val topRow = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -265,28 +344,22 @@ class MainActivity : Activity() {
                 }
                 add(topRow)
                 add(Ui.text(context, meta, 12f, R.color.app_dim, maxLines = 1), top = 4)
-                if (s.summary.isNotBlank()) {
-                    add(Ui.text(context, s.summary, 13f, R.color.app_text, maxLines = 2), top = 8)
-                }
+                if (s.summary.isNotBlank()) add(Ui.text(context, s.summary, 13f, R.color.app_text, maxLines = 2), top = 6)
                 val links = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     addView(Ui.link(context, "Control") { showControlDialog(s) })
-                    addView(Ui.link(context, "Open project ›", R.color.app_dim) {
-                        startActivity(Intent(this@MainActivity, ProjectActivity::class.java).putExtra("project", s.project))
-                    })
+                    addView(Ui.link(context, "Open chat ›", R.color.app_dim) { openChat(s.project, s.task) })
                 }
-                add(links, top = 10)
+                add(links, top = 8)
                 setOnClickListener { showControlDialog(s) }
             }
-            listBox.add(card, top = if (listBox.childCount == 0) 0 else 10)
+            listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
         }
     }
 
     private fun renderProjects(snap: OverviewSnapshot) {
         if (snap.projects.isEmpty()) {
-            listBox.add(Ui.card(this).apply {
-                add(Ui.text(context, "No projects yet.", 13f, R.color.app_dim))
-            })
+            listBox.add(Ui.card(this).apply { add(Ui.text(context, "No projects yet.", 13f, R.color.app_dim)) })
             return
         }
         for (p in snap.projects) {
@@ -313,18 +386,39 @@ class MainActivity : Activity() {
                     addView(Ui.pill(context, badgeLabel, badgeColor))
                 }
                 add(topRow)
-                val sub = if (p.latestSubject.isNotBlank()) {
-                    "${p.latestFrom}: ${p.latestSubject}"
-                } else {
-                    "${p.activeSessions} sessions · ${p.activeLocks} locks"
-                }
-                add(Ui.text(context, sub, 12.5f, R.color.app_dim, maxLines = 1), top = 6)
-                setOnClickListener {
-                    startActivity(Intent(this@MainActivity, ProjectActivity::class.java).putExtra("project", p.slug))
-                }
+                val sub = if (p.latestSubject.isNotBlank()) "${p.latestFrom}: ${p.latestSubject}" else "${p.activeSessions} sessions · ${p.activeLocks} locks"
+                add(Ui.text(context, sub, 12.5f, R.color.app_dim, maxLines = 1), top = 5)
+                setOnClickListener { openChat(p.slug, p.latestThread) }
             }
-            listBox.add(card, top = if (listBox.childCount == 0) 0 else 10)
+            listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
         }
+    }
+
+    private fun showNewChatDialog() {
+        val projects = lastSnapshot?.projects?.map { it.slug }?.takeIf { it.isNotEmpty() } ?: listOf("agent-bus", "default")
+        val pad = Ui.dp(this, 16)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        val projSpin = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, projects)
+        }
+        val threadInput = EditText(this).apply {
+            hint = "Chat / Thread ID"
+            setText("chat-${(System.currentTimeMillis() / 1000L).toString(36).takeLast(4)}")
+        }
+        box.addView(Ui.text(this, "Project", 12f, R.color.app_dim))
+        box.addView(projSpin)
+        box.addView(Ui.text(this, "Thread ID", 12f, R.color.app_dim))
+        box.addView(threadInput)
+        AlertDialog.Builder(this)
+            .setTitle("New chat")
+            .setView(box)
+            .setPositiveButton("Open") { _, _ ->
+                val proj = projSpin.selectedItem as String
+                val tid = threadInput.text.toString().trim().ifBlank { "general" }
+                openChat(proj, tid)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showControlDialog(s: AgentSession) {

@@ -105,7 +105,9 @@ object WidgetRenderer {
         v.setTextColor(R.id.updated, if (err != null) AMBER else DIM)
 
         val c = snap.counts
+        val onlineAgents = snap.connectedAgents.count { it.online }
         val countText = listOf(
+            if (onlineAgents > 0) "$onlineAgents live" else null,
             "${c.activeSessions} active",
             if (c.blockedSessions > 0) "${c.blockedSessions} blocked" else null,
             if (c.needsInput > 0) "${c.needsInput} input" else null,

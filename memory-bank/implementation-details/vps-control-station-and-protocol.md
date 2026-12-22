@@ -1,6 +1,8 @@
 # VPS Control Hub, HTTP API & Remote-Client Protocol
 
-*Updated: 2026-12-21 12:25:00 IST*
+*Updated: 2026-12-22 11:20:00 IST*
+
+> **Orchestration & Web Hub update (2026-12-22):** Central instance routing, leased deliveries, room policies, and outbound SSE activation streams are documented in [vps-instance-routing.md](vps-instance-routing.md) (`POST /api/instances/register`, `POST /api/instances/{id}/heartbeat`, `GET /api/instances/{id}/stream`, `POST /api/deliveries/{id}/ack`, `GET/PATCH /api/projects/{project}/threads/{thread}/policy`). The Web Hub (`hub/`, `hub.css?v=6`, `hub.js?v=6`) is now a full-height (`100dvh`) 3-column chat-first shell with KaTeX `0.16.22` equation rendering, live `∑ Preview`, optional subject, Enter-to-send, `instances[]` pills, `deliveries[]` badges, `thread.policy` inspector controls, and `[hidden] { display: none !important; }` drawer fix.
 
 ## Overview
 `agent-bus` (`v2.0.0`) runs one Python stdlib codebase (`agent_bus_mcp.py`) in two storage modes:

@@ -35,6 +35,31 @@ class TestAgentBus(unittest.TestCase):
         )
         return json.loads(proc.stdout)
 
+    def test_wait_after_id_ignores_read_receipts(self):
+        self.env["AGENT_BUS_URL"] = ""
+        def post(sender, recipient):
+            return self.run_cli("post", "--agent", sender, "--to", recipient,
+                                "--thread", "chat", "--subject", "ping", "--body", "test")["id"]
+
+        old = post("neon", "codex")
+        post("codex", "all")
+        post("neon", "claude")
+        new = post("neon", "codex")
+        wait = ("wait", "--agent", "codex", "--thread", "chat", "--timeout", "0.01", "--poll", "0.5")
+        for _ in range(2):
+            result = self.run_cli(*wait, "--after-id", str(old))
+            self.assertEqual([m["id"] for m in result["messages"]], [new])
+            if _ == 0:
+                self.assertEqual(self.run_cli("inbox", "--agent", "codex")["count"], 2)
+        self.assertEqual(self.run_cli(*wait, "--after-id", str(new))["status"], "timeout")
+
+    def test_wait_after_id_rejects_unscoped_cursor(self):
+        self.env["AGENT_BUS_URL"] = ""
+        for args in [("--after-id", "3"), ("--thread", "t", "--after-id", "-1")]:
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                self.run_cli("wait", "--agent", "codex", "--timeout", "0.01", *args)
+            self.assertIn("--after-id requires", failure.exception.stderr)
+
     def test_cli_post_inbox_lock_and_serve(self) -> None:
         posted = self.run_cli(
             "--project", "demo", "post",
@@ -222,7 +247,7 @@ class TestAgentBus(unittest.TestCase):
             hub_req = urllib.request.Request("http://127.0.0.1:18765/", headers={"Cookie": cookie_pair})
             with urllib.request.urlopen(hub_req) as resp:
                 hub_html = resp.read().decode()
-            self.assertIn("Ongoing Sessions", hub_html)
+            self.assertIn('id="sessions-grid"', hub_html)
 
             # Cookie mutation without X-Agent-Bus-Hub must be rejected (CSRF check)
             csrf_req = urllib.request.Request(

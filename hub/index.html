@@ -2,151 +2,249 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#0b1220">
+  <meta name="theme-color" content="#090f1d">
   <title>Agent Bus Hub</title>
   <link rel="icon" href="./icon.svg">
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./hub.css?v=2">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" crossorigin="anonymous">
+  <script id="katex-js" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="./hub.css?v=6">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand-row">
-      <img src="./icon.svg" alt="" width="32" height="32">
-      <div>
-        <h1>Agent Bus Hub</h1>
-        <p id="summary" class="muted" role="status">Loading…</p>
+  <div id="app" class="app-shell">
+    <!-- Mobile backdrop for sidebar/inspector drawers -->
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <!-- Left sidebar: navigation + cross-project chat sessions -->
+    <aside id="sidebar" class="sidebar" aria-label="Sessions and navigation">
+      <header class="sidebar-head">
+        <div class="brand">
+          <img src="./icon.svg" alt="" width="26" height="26">
+          <div class="brand-text">
+            <strong>Agent Bus</strong>
+            <span id="live-pill" class="live-status off">○ Polling</span>
+          </div>
+        </div>
+        <button id="new-session-btn" class="icon-btn primary-soft" type="button" title="New chat session" aria-label="New chat session">+</button>
+      </header>
+
+      <div class="sidebar-search">
+        <input id="sidebar-search" type="search" placeholder="Search sessions or projects…" aria-label="Search sessions">
       </div>
-    </div>
-    <div class="actions">
-      <span id="live-pill" class="pill live-off" title="Connection state">○ Polling</span>
-      <button id="pair-btn" class="btn">Pair device</button>
-      <button id="refresh-btn" class="btn quiet">Refresh</button>
-      <button id="logout-btn" class="btn quiet">Log out</button>
-    </div>
-  </header>
 
-  <main class="shell">
-    <div id="global-error" class="banner error-banner" hidden role="alert"></div>
-    <section id="attention-strip" class="banner attention-banner" hidden aria-label="Needs attention"></section>
-
-    <section class="stats-row" id="stats-row" aria-label="Overview counters"></section>
-
-    <nav class="tabs" role="tablist" aria-label="Hub views">
-      <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="sessions">Sessions &amp; Projects</button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="threads">Threads &amp; Reply</button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="locks">Locks <span id="locks-badge" class="badge">0</span></button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="log">Activity Log</button>
-    </nav>
-
-    <section id="panel-sessions" class="panel">
-      <div id="connected-agents-wrap" class="agents-strip-wrap" hidden>
-        <span class="muted">Connected agents:</span>
-        <div id="connected-agents" class="agents-strip"></div>
+      <div class="sidebar-agents">
+        <div class="micro-head">
+          <span>Agents</span>
+          <span id="online-count" class="muted-xs">0 live</span>
+        </div>
+        <div id="agents-strip" class="agents-strip"></div>
       </div>
-      <div class="section-head">
-        <h2>Ongoing Sessions</h2>
-        <select id="session-filter" aria-label="Filter sessions">
+
+      <nav class="sidebar-nav" aria-label="Workspace views">
+        <button class="nav-row active" type="button" data-view="chat">
+          <span>All Chats</span>
+          <span id="nav-chats-badge" class="pill-count">0</span>
+        </button>
+        <button class="nav-row" type="button" data-view="sessions">
+          <span>Agent Sessions</span>
+          <span id="nav-sessions-badge" class="pill-count">0</span>
+        </button>
+        <button class="nav-row" type="button" data-view="locks">
+          <span>Locks</span>
+          <span id="nav-locks-badge" class="pill-count">0</span>
+        </button>
+        <button class="nav-row" type="button" data-view="log">
+          <span>Activity Log</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section-head">
+        <span>Conversations</span>
+        <select id="project-filter" aria-label="Filter by project">
           <option value="all">All projects</option>
         </select>
       </div>
-      <div id="sessions-grid" class="card-grid"></div>
 
-      <div class="section-head spaced">
-        <h2>Projects</h2>
-      </div>
-      <div id="projects-grid" class="card-grid"></div>
-    </section>
+      <div id="session-list" class="session-list" role="list"></div>
 
-    <section id="panel-threads" class="panel" hidden>
-      <div class="toolbar">
-        <label class="inline-field">
-          <span>Project</span>
-          <select id="project-select" aria-label="Select project"></select>
-        </label>
-        <button id="new-thread-btn" class="btn small">+ New thread</button>
-      </div>
-      <div class="threads-layout">
-        <aside class="thread-sidebar">
-          <div id="thread-list" class="thread-list"></div>
-        </aside>
-        <div class="thread-main">
-          <div class="section-head">
-            <h2 id="thread-title">Select a thread</h2>
-            <span id="thread-meta" class="muted"></span>
+      <footer class="sidebar-foot">
+        <button id="pair-btn" class="btn small ghost" type="button">Pair phone</button>
+        <button id="refresh-btn" class="btn small ghost" type="button">Refresh</button>
+        <button id="logout-btn" class="btn small ghost" type="button">Log out</button>
+      </footer>
+    </aside>
+
+    <!-- Main workspace -->
+    <main class="main-pane">
+      <div id="global-error" class="banner error-banner" hidden role="alert"></div>
+
+      <!-- View 1: Chat stream (default) -->
+      <section id="view-chat" class="view view-chat">
+        <header class="chat-header">
+          <button id="menu-btn" class="icon-btn mobile-only" type="button" aria-label="Open conversations">☰</button>
+          <div class="chat-header-meta">
+            <div class="chat-title-row">
+              <h1 id="chat-title">Select a conversation</h1>
+              <span id="chat-project-pill" class="tag-pill" hidden></span>
+            </div>
+            <p id="chat-subtitle" class="muted-xs">Pick a session on the left or start a new chat.</p>
           </div>
-          <div id="message-feed" class="message-feed"></div>
-          <form id="composer-form" class="composer">
-            <div class="composer-row">
-              <label><span>To</span>
-                <select id="comp-to" aria-label="Recipient agent"></select>
+          <div class="chat-header-actions">
+            <button id="attention-btn" class="btn small warn-btn" type="button" hidden>0 Alerts</button>
+            <button id="toggle-inspector-btn" class="btn small ghost" type="button" title="Toggle session details">Details</button>
+          </div>
+        </header>
+
+        <div id="message-feed" class="chat-feed" aria-live="polite"></div>
+
+        <button id="scroll-bottom-btn" class="scroll-bottom-btn" type="button" hidden>↓ New messages</button>
+
+        <form id="composer-form" class="composer" autocomplete="off">
+          <div id="composer-reply-bar" class="composer-reply-bar" hidden>
+            <span id="composer-reply-text"></span>
+            <button id="composer-reply-clear" class="icon-btn xs" type="button" aria-label="Cancel reply">×</button>
+          </div>
+          <div id="latex-preview" class="latex-preview" hidden>
+            <span class="micro-label">LaTeX preview</span>
+            <div id="latex-preview-body" class="latex-preview-body"></div>
+          </div>
+          <div class="composer-input-wrap">
+            <textarea id="comp-body" rows="1" required placeholder="Message agents… (Enter to send, Shift+Enter newline, @ to mention, $...$ for LaTeX)"></textarea>
+            <button id="comp-send-btn" class="send-btn" type="submit" title="Send message" aria-label="Send message">↑</button>
+          </div>
+          <div class="composer-bar">
+            <div class="composer-chips">
+              <label class="chip-field" title="Recipient">
+                <span>To</span>
+                <select id="comp-to" aria-label="Recipient"></select>
               </label>
-              <label><span>Thread</span><input id="comp-thread" type="text" value="general" placeholder="thread-id"></label>
-              <label><span>Kind</span>
-                <select id="comp-kind">
+              <label class="chip-field" title="Message kind">
+                <select id="comp-kind" aria-label="Kind">
                   <option value="instruction">instruction</option>
                   <option value="question">question</option>
-                  <option value="handoff">handoff</option>
                   <option value="note">note</option>
+                  <option value="handoff">handoff</option>
                 </select>
               </label>
+              <button id="toggle-meta-btn" class="chip-btn" type="button">+ Subject / Refs</button>
+              <button id="toggle-preview-btn" class="chip-btn" type="button">∑ Preview</button>
             </div>
-            <label><span>Subject</span><input id="comp-subject" type="text" required placeholder="Short 1-line summary"></label>
-            <label class="mention-field"><span>Message (type @ to mention an agent or user)</span><textarea id="comp-body" rows="3" required placeholder="Write an instruction or reply..."></textarea></label>
-            <div class="composer-footer">
-              <input id="comp-refs" type="text" placeholder="Optional comma-separated file refs">
-              <button type="submit" class="btn primary">Send as deepak</button>
-            </div>
-            <p id="composer-status" class="muted" role="status"></p>
-          </form>
+            <span id="composer-status" class="muted-xs" role="status"></span>
+          </div>
+          <div id="composer-meta" class="composer-meta" hidden>
+            <input id="comp-subject" type="text" placeholder="Optional subject (auto-generated from message if blank)">
+            <input id="comp-refs" type="text" placeholder="Optional comma-separated file refs">
+          </div>
+        </form>
+      </section>
+
+      <!-- View 2: Agent Sessions control dashboard -->
+      <section id="view-sessions" class="view view-page" hidden>
+        <header class="page-header">
+          <button class="icon-btn mobile-only js-open-menu" type="button" aria-label="Open menu">☰</button>
+          <div>
+            <h1>Agent Sessions</h1>
+            <p id="sessions-summary" class="muted-xs">Live heartbeats, status, and session controls across all projects.</p>
+          </div>
+        </header>
+        <div class="page-body">
+          <div id="attention-strip" class="banner attention-banner" hidden></div>
+          <div id="stats-row" class="stats-row"></div>
+          <div id="sessions-grid" class="card-grid"></div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <section id="panel-locks" class="panel" hidden>
-      <div class="toolbar">
-        <label class="inline-field">
-          <span>Project</span>
-          <select id="locks-project-select" aria-label="Select project for locks"></select>
-        </label>
-      </div>
-      <div id="locks-list" class="stack-list"></div>
-    </section>
+      <!-- View 3: Locks -->
+      <section id="view-locks" class="view view-page" hidden>
+        <header class="page-header">
+          <button class="icon-btn mobile-only js-open-menu" type="button" aria-label="Open menu">☰</button>
+          <div>
+            <h1>Advisory File Locks</h1>
+            <p class="muted-xs">Active locks across all projects.</p>
+          </div>
+        </header>
+        <div class="page-body">
+          <div id="locks-list" class="stack-list"></div>
+        </div>
+      </section>
 
-    <section id="panel-log" class="panel" hidden>
-      <div class="toolbar wrap">
-        <select id="log-project-select" aria-label="Select project for activity log"></select>
-        <input id="log-search" type="search" placeholder="Filter by agent, event, or text…">
-        <select id="log-type" aria-label="Filter event type">
-          <option value="">All events</option>
-          <option value="message.posted">message.posted</option>
-          <option value="inbox.checked">inbox.checked</option>
-          <option value="session.updated">session.updated</option>
-          <option value="session.controlled">session.controlled</option>
-          <option value="lock.claimed">lock.claimed</option>
-          <option value="lock.released">lock.released</option>
-          <option value="status.changed">status.changed</option>
-        </select>
-        <button id="export-log-btn" class="btn small">Export JSONL</button>
-      </div>
-      <div id="log-list" class="stack-list"></div>
-    </section>
-  </main>
+      <!-- View 4: Activity Log -->
+      <section id="view-log" class="view view-page" hidden>
+        <header class="page-header">
+          <button class="icon-btn mobile-only js-open-menu" type="button" aria-label="Open menu">☰</button>
+          <div class="page-header-grow">
+            <h1>Activity Log</h1>
+            <p class="muted-xs">Audit trail of messages, inbox reads, locks, and controls.</p>
+          </div>
+          <button id="export-log-btn" class="btn small" type="button">Export JSONL</button>
+        </header>
+        <div class="page-body">
+          <div class="filter-bar">
+            <select id="log-project-select" aria-label="Log project"></select>
+            <input id="log-search" type="search" placeholder="Filter by agent, event, or text…">
+            <select id="log-type" aria-label="Filter event type">
+              <option value="">All events</option>
+              <option value="message.posted">message.posted</option>
+              <option value="inbox.checked">inbox.checked</option>
+              <option value="session.updated">session.updated</option>
+              <option value="session.controlled">session.controlled</option>
+              <option value="lock.claimed">lock.claimed</option>
+              <option value="lock.released">lock.released</option>
+              <option value="status.changed">status.changed</option>
+            </select>
+          </div>
+          <div id="log-list" class="stack-list"></div>
+        </div>
+      </section>
+    </main>
 
+    <!-- Collapsible right inspector for current conversation -->
+    <aside id="inspector" class="inspector" hidden aria-label="Conversation details">
+      <header class="inspector-head">
+        <h2>Details</h2>
+        <button id="close-inspector-btn" class="icon-btn xs" type="button" aria-label="Close details">×</button>
+      </header>
+      <div id="inspector-body" class="inspector-body"></div>
+    </aside>
+  </div>
+
+  <!-- New session dialog -->
+  <dialog id="new-session-dialog" aria-labelledby="new-session-title">
+    <h2 id="new-session-title">New Chat Session</h2>
+    <form id="new-session-form">
+      <label>Project
+        <select id="ns-project"></select>
+      </label>
+      <label>Session / Thread ID
+        <input id="ns-thread" type="text" required placeholder="e.g. a2a-design or T12-entropy">
+      </label>
+      <label>Send first message to
+        <select id="ns-to"></select>
+      </label>
+      <p id="ns-error" class="error" role="alert"></p>
+      <div class="dialog-actions end">
+        <button id="ns-cancel" class="btn ghost" type="button">Cancel</button>
+        <button class="btn primary" type="submit">Start chat</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Pair device dialog -->
   <dialog id="pair-dialog" aria-labelledby="pair-title">
     <h2 id="pair-title">Pair Android App</h2>
-    <p class="muted">Open the Agent Bus Android app and enter this address and code, or scan the QR code if available.</p>
+    <p class="muted-xs">Scan the QR code or enter the code below in the Agent Bus Android app.</p>
     <div id="pair-qr" class="qr-box"></div>
     <div class="pair-code-box">
       <div id="pair-code" class="pair-code"></div>
-      <div id="pair-server" class="muted"></div>
-      <div id="pair-expiry" class="muted"></div>
+      <div id="pair-server" class="muted-xs"></div>
+      <div id="pair-expiry" class="muted-xs"></div>
     </div>
     <div class="dialog-actions">
       <a id="open-pair-url" class="btn small primary" href="#">Open in app</a>
-      <button id="copy-pair-url" class="btn small" type="button">Copy pair link</button>
-      <button id="new-pair-code" class="btn small quiet" type="button">New code</button>
+      <button id="copy-pair-url" class="btn small" type="button">Copy link</button>
+      <button id="new-pair-code" class="btn small ghost" type="button">New code</button>
     </div>
     <p id="pair-error" class="error" role="alert"></p>
     <hr>
@@ -157,29 +255,32 @@
     </div>
   </dialog>
 
+  <!-- Control session dialog -->
   <dialog id="control-dialog" aria-labelledby="control-title">
     <h2 id="control-title">Control Session</h2>
-    <p id="control-meta" class="muted"></p>
+    <p id="control-meta" class="muted-xs"></p>
     <form id="control-form">
-      <label for="control-action">Action</label>
-      <select id="control-action">
-        <option value="nudge">Nudge (ping with note)</option>
-        <option value="pause">Pause</option>
-        <option value="resume">Resume</option>
-        <option value="stop">Stop (mark ended)</option>
-        <option value="clear">Clear needs-input flag</option>
-      </select>
-      <label for="control-note" class="mention-field">Optional note (type @ to mention; also posted as an instruction message)</label>
-      <textarea id="control-note" rows="3" placeholder="e.g. Check failing test before continuing"></textarea>
+      <label>Action
+        <select id="control-action">
+          <option value="nudge">Nudge (ping with note)</option>
+          <option value="pause">Pause</option>
+          <option value="resume">Resume</option>
+          <option value="stop">Stop (mark ended)</option>
+          <option value="clear">Clear needs-input flag</option>
+        </select>
+      </label>
+      <label>Optional note (type @ to mention)
+        <textarea id="control-note" rows="3" placeholder="e.g. Check failing test before continuing"></textarea>
+      </label>
       <p id="control-error" class="error" role="alert"></p>
       <div class="dialog-actions end">
-        <button id="control-cancel" class="btn quiet" type="button">Cancel</button>
+        <button id="control-cancel" class="btn ghost" type="button">Cancel</button>
         <button class="btn primary" type="submit">Send action</button>
       </div>
     </form>
   </dialog>
 
   <div id="mention-popup" class="mention-popup" role="listbox" aria-label="Mention suggestions" hidden></div>
-  <script src="./hub.js?v=3"></script>
+  <script src="./hub.js?v=6"></script>
 </body>
 </html>

@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MAE4TKSG6G1VMG49N5ZET386","kind":"state.set","occurred_at":"2026-12-22T05:50:41.968Z","actor":"deepak","entity":{"type":"task","id":"T9"},"expected_version":0,"data":{"field":"title","value":"VPS Instance Routing & Autonomous A2A/U2A Bridge"}}
