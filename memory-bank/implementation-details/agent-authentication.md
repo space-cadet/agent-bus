@@ -1,7 +1,7 @@
 # Per-agent authentication (T4)
 
 Implemented and deployed on 2026-12-22 as 8820720. Client configurations migrated;
-administrator rotation pending. See [rollout checkpoint](t4-production-rollout.md).
+administrator credential rotated and retired shared credential rejected. See [rollout checkpoint](t4-production-rollout.md).
 
 `AgentTokenRegistry` stores random bearer credentials as SHA-256 hashes in
 `~/.agent-bus/agent-tokens.json`, atomically replaced with mode 0600. Token IDs

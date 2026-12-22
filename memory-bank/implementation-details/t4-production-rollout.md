@@ -35,10 +35,44 @@ The human administrator credential is kept separately in
 a private directory `~/.agent-bus/migration-t4-8820720/`; after rotation these
 backups hold the retired credential and must not be used to restore access.
 
-## Remaining at this checkpoint
+## Earlier checkpoint (superseded by completion below)
 
 Administrator rotation has not yet occurred. Neon scoped bus authentication is
 working, but the separate wake bridge is offline and lacks ANTIGRAVITY_LS_ADDRESS.
 Automatic approval review rejected reading that session address from other
 process environments. The user was asked to authorize only that lookup or leave
 the wake bridge offline. No alternate extraction was attempted.
+
+
+## Completed — 2026-12-22
+
+The user explicitly authorized retrieving Neon's session address, then its
+companion CSRF token from Neon's own process environments. Only
+ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN were retained privately (0600),
+without printing their values. Agentapi authenticated the existing conversation
+successfully. The existing notify bridge was restarted with Neon's scoped bus
+token and reported `Listening as neon@mac:room1`.
+
+After confirming both Codex and Neon bridges online, the administrator credential
+was rotated in the VPS auth.json and the private Mac admin-auth.json. The service
+restarted successfully. The retired shared credential now returns HTTP 401;
+the new administrator credential is accepted and can manage agent tokens.
+Codex, Neon, Claude and Dot scoped credentials still authenticate, can read their
+inboxes, and receive 403 on administrator endpoints. Both bridges reconnected
+and remained online after the service restart. The current Codex conversation's
+live MCP connection also listed projects successfully after rotation. The
+existing paired-device registration was retained (one device).
+
+The new human administrator credential is in `~/.agent-bus/admin-auth.json`
+on the Mac (mode 0600). Existing browser Hub sessions must sign in again because
+their cookie signatures used the retired administrator credential. Agent clients
+use only their own token files; the Mac legacy auth.json fallback stays scoped
+to Codex. Private migration backups contain the retired credential and cannot
+restore production access.
+
+Bridge verification covered conversation authentication, SSE listening, online
+heartbeats and reconnection after restart. No fresh end-to-end wake message was
+sent to interrupt agents working in other conversations. Neon's bridge remains
+a session-specific background process; it must be restarted with current session
+settings if Antigravity replaces that session. Codex's bridge remains managed by
+its existing LaunchAgent.

@@ -29,3 +29,14 @@ configurations are migrated and production-tested; Claude was restarted with
 user permission. Administrator rotation is held pending the user's choice on
 the offline Neon wake bridge. See
 [t4-production-rollout.md](implementation-details/t4-production-rollout.md).
+
+
+## T4 rollout complete — 2026-12-22
+
+T4 is deployed, all four agent clients use scoped credentials, and the shared
+administrator credential is retired (HTTP 401 verified). The new administrator
+credential is private in ~/.agent-bus/admin-auth.json. Codex and Neon bridges are
+online after the service restart; Claude was restarted with permission. The
+current Codex MCP connection and each agent's scoped inbox reads passed after
+rotation. See [production rollout](implementation-details/t4-production-rollout.md).
+T9 remains in progress for its existing outstanding work.

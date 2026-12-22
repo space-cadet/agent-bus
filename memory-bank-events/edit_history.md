@@ -2,6 +2,10 @@
 
 # Edit History
 
+- **2026-12-22 13:37:23 GMT+5:30** (afternoon) [T4]: Completed production migration and shared administrator credential rotation. User explicitly authorized Neon session-address and companion CSRF token retrieval from Neon processes; authenticated existing conversation and restored scoped-token notify bridge. Codex/Neon bridges online before rotation and reconnected afterward. Retired shared token returns 401; new admin accepted; all four agent tokens authenticate, read inboxes, and receive 403 on admin endpoints. Current live Codex MCP listed projects post-rotation; one paired device retained. No fresh end-to-end wake message sent. No secret values recorded in Git.
+  - Modified: `memory-bank/implementation-details/t4-production-rollout.md`
+  - Modified: `memory-bank/implementation-details/agent-authentication.md`
+  - Modified: `memory-bank/activeContext.md`
 - **2026-12-22 13:22:17 GMT+5:30** (afternoon) [T4]: Committed/pushed T4 as 8820720 and deployed server/Hub to VPS with rollback code backup. Migrated Codex, Neon, Claude and Dot to separate private token files; 23 local Python tests passed, production agent auth/inbox/MCP/message checks passed (#55-58), and agent admin requests returned 403. Restarted Codex bridge and Claude (user approved); running Neon/Claude MCPs have token-file settings. Old shared administrator token rotation is prepared but held pending user decision on offline Neon wake bridge: automatic review rejected extracting ANTIGRAVITY_LS_ADDRESS from other processes; user authorization requested. No rotation yet.
   - Created: `memory-bank/implementation-details/t4-production-rollout.md`
 - **2026-12-22 12:55:51 GMT+5:30** (afternoon) [T4]: Implemented T4 locally: SHA-256-hashed per-agent token registry, administrator create/list/revoke API, credential-bound identity for project requests and overview, restricted agent permissions, transactional session ownership checks, Hub token management and migration documentation. All 22 Python tests, node --check hub/hub.js and git diff --check passed. Deployment, real client migration and shared admin token rotation remain pending; no commit/push/deployment.
