@@ -11,3 +11,12 @@
 - **Same-origin HTTPS + relative URLs:** `hub/` uses `./api/...` and `HttpOnly` cookies behind Apache `/agent-bus/` (with `/agent-bus-api/` kept intact for MCP/CLI clients).
 - **Global MCP connections:** Omit `AGENT_BUS_PROJECT` in client configs; agents discover projects via `list_projects`/`get_overview` and pass `project` per call.
 - **Cloudflare `User-Agent`:** Python (`agent-bus-client/1.0`) and Android (`agent-bus-android/1.0`) must send explicit `User-Agent` headers to avoid HTTP 403 (1010).
+
+
+## T4 implementation — 2026-12-22
+
+Per-agent credentials and Hub token management are implemented locally. All 22
+Python tests and the Hub JavaScript syntax check pass. Deployment and client
+credential migration remain pending; see
+[agent-authentication.md](implementation-details/agent-authentication.md).
+T9 remains in progress. No commit, push or deployment was performed for T4.

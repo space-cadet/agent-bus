@@ -826,6 +826,8 @@ def tool_heartbeat_session(args: dict[str, Any]) -> dict[str, Any]:
     try:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+        if existing and existing["agent"] != caller:
+            raise PermissionError("Session belongs to another agent")
         pending_action = existing["pending_action"] if existing else ""
         pending_note = existing["pending_note"] if existing else ""
         if existing:
@@ -1291,8 +1293,25 @@ GLOBAL_TOOLS = {"get_help", "list_projects", "get_overview"}
 
 
 def get_remote_token() -> str:
+    # Explicit file references allow credential rotation without restarting clients.
+    explicit_file = os.environ.get("AGENT_BUS_TOKEN_FILE", "").strip()
+    if explicit_file:
+        data = json.loads(Path(explicit_file).expanduser().read_text(encoding="utf-8"))
+        token = str(data.get("token", "")).strip()
+        if not token:
+            raise ValueError("AGENT_BUS_TOKEN_FILE contains no token")
+        return token
     if REMOTE_TOKEN:
         return REMOTE_TOKEN
+    agent = cur_agent_name()
+    if re.fullmatch(r"[a-z][a-z0-9._-]{0,79}", agent):
+        agent_path = BASE_BUS_DIR / "credentials" / f"{agent}.json"
+        if agent_path.exists():
+            data = json.loads(agent_path.read_text(encoding="utf-8"))
+            token = str(data.get("token", "")).strip()
+            if not token:
+                raise ValueError("Agent credential file contains no token")
+            return token
     auth_path = BASE_BUS_DIR / "auth.json"
     if auth_path.exists():
         try:
@@ -1955,6 +1974,36 @@ class DeviceRegistry:
         }
 
 
+class AgentTokenRegistry(DeviceRegistry):
+    """Revocable sender-bound credentials; raw tokens are returned only at creation."""
+
+    def register_agent(self, agent: str, name: str = "") -> tuple[dict[str, Any], str]:
+        agent = agent.strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9._-]{0,79}", agent) or agent in NON_AGENT_NAMES | {"all"}:
+            raise ValueError("Use an agent name such as codex, neon or claude.")
+        raw = secrets.token_urlsafe(32)
+        rec = {"id": secrets.token_hex(12), "agent": agent,
+               "name": (name.strip() or agent)[:80], "created_at": now_ist(),
+               "key_hash": sha256_hex(raw)}
+        with self._lock:
+            records = self._load()
+            records.append(rec)
+            self._save(records)
+        return self._public(rec), raw
+
+    def identity(self, raw: str) -> str | None:
+        digest = sha256_hex(raw)
+        with self._lock:
+            for rec in self._load():
+                if hmac.compare_digest(str(rec.get("key_hash", "")), digest):
+                    return rec["agent"]
+        return None
+
+    @staticmethod
+    def _public(rec: dict[str, Any]) -> dict[str, Any]:
+        return {key: rec.get(key, "") for key in ("id", "agent", "name", "created_at")}
+
+
 class HubNotifier:
     def __init__(self) -> None:
         self._cond = threading.Condition()
@@ -2275,6 +2324,7 @@ def run_serve(argv: list[str]) -> int:
     public_url = ns.public_url.rstrip("/")
     pairing = PairingCodes()
     devices = DeviceRegistry(BASE_BUS_DIR / "devices.json")
+    agent_tokens = AgentTokenRegistry(BASE_BUS_DIR / "agent-tokens.json")
     agents_dir = AgentDirectory(BASE_BUS_DIR / "agents.json")
     notifier = HubNotifier()
     from agent_bus_router import Router
@@ -2357,6 +2407,9 @@ def run_serve(argv: list[str]) -> int:
                 bearer = hdr[7:].strip()
                 if hmac.compare_digest(bearer, token):
                     return "admin", "admin"
+                identity = agent_tokens.identity(bearer)
+                if identity:
+                    return "agent", identity
                 dev_id = devices.verify_key(bearer)
                 if dev_id:
                     return "device", dev_id
@@ -2415,9 +2468,12 @@ def run_serve(argv: list[str]) -> int:
                 return
 
         def do_PATCH(self):
-            role, _ = self._auth_role(mutating=True)
+            role, identity = self._auth_role(mutating=True)
             if not role:
                 self._json(401, {"error": "Unauthorized"})
+                return
+            if role == "agent":
+                self._json(403, {"error": "Human control access required"})
                 return
             path = urllib.parse.urlparse(self.path).path.rstrip("/")
             match = re.fullmatch(r"/api/projects/([^/]+)/threads/([^/]+)/policy", path)
@@ -2462,12 +2518,26 @@ def run_serve(argv: list[str]) -> int:
                 })
                 return
 
-            role, _ = self._auth_role(mutating=False)
+            role, identity = self._auth_role(mutating=False)
             if not role:
                 self._json(401, {"error": "Unauthorized", "login": True})
                 return
 
+            if role == "agent":
+                for field in ("agent", "viewer"):
+                    if field in qs and any(v.strip().lower() != identity for v in qs[field]):
+                        self._json(403, {"error": "Token is bound to " + identity})
+                        return
+                qs["agent"] = [identity]
+                qs["viewer"] = [identity]
+
             try:
+                if path == "/api/agent-tokens":
+                    if role != "admin":
+                        self._json(403, {"error": "Admin access required"})
+                        return
+                    self._json(200, {"tokens": agent_tokens.list_public()})
+                    return
                 policy = re.fullmatch(r"/api/projects/([^/]+)/threads/([^/]+)/policy",path)
                 if policy:
                     self._json(200,router.room(*map(urllib.parse.unquote,policy.groups())))
@@ -2543,12 +2613,20 @@ def run_serve(argv: list[str]) -> int:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/")
             qs = urllib.parse.parse_qs(parsed.query)
-            role, _ = self._auth_role(mutating=True)
+            role, identity = self._auth_role(mutating=True)
             if not role:
                 self._json(401, {"error": "Unauthorized"})
                 return
             if role != "admin":
                 self._json(403, {"error": "Admin access required"})
+                return
+            if path == "/api/agent-tokens":
+                token_id = qs.get("id", [""])[0].strip()
+                if not token_id:
+                    self._json(400, {"error": "Query parameter 'id' is required"})
+                    return
+                removed = agent_tokens.remove(token_id)
+                self._json(200 if removed else 404, {"ok": removed})
                 return
             if path == "/api/devices":
                 dev_id = qs.get("id", [""])[0].strip()
@@ -2645,13 +2723,38 @@ def run_serve(argv: list[str]) -> int:
                     self._json(400, {"error": str(exc)})
                 return
 
-            role, _ = self._auth_role(mutating=True)
+            role, identity = self._auth_role(mutating=True)
             if not role:
                 self._json(401, {"error": "Unauthorized"})
                 return
 
             try:
                 body = self._read_json()
+                if path == "/api/agent-tokens":
+                    if role != "admin":
+                        self._json(403, {"error": "Admin access required"})
+                        return
+                    record, raw = agent_tokens.register_agent(str(body.get("agent", "")), str(body.get("name", "")))
+                    self._json(201, {"token": record, "agentToken": raw})
+                    return
+                if role == "agent":
+                    # Agents use project tools; administration and human controls stay separate.
+                    direct = len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] in {"messages", "unlock"}
+                    heartbeat_route = len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["sessions", "heartbeat"]
+                    tool_route = len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3] == "tool"
+                    if not (direct or heartbeat_route or tool_route):
+                        raise PermissionError("Agent tokens cannot perform this action")
+                    args = body.get("args", {}) if tool_route else body
+                    if not isinstance(args, dict):
+                        raise ValueError("args must be an object")
+                    for values in (body, args):
+                        for field in ("agent", "sender", "from"):
+                            if field in values and str(values[field]).strip().lower() != identity:
+                                raise PermissionError("Token is bound to " + identity)
+                        if values.get("aliases") or values.get("force"):
+                            raise PermissionError("Agent tokens cannot use aliases or force locks")
+                    body["agent"] = identity
+                    body["aliases"] = []
                 if path == "/api/pairing-code":
                     if role != "admin":
                         self._json(403, {"error": "Admin access required"})
@@ -2736,6 +2839,8 @@ def run_serve(argv: list[str]) -> int:
                     return
 
                 self._json(404, {"error": "Not found"})
+            except PermissionError as exc:
+                self._json(403, {"error": str(exc)})
             except LookupError as exc:
                 self._json(404, {"error": str(exc)})
             except Exception as exc:

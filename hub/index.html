@@ -70,6 +70,7 @@
       <div id="session-list" class="session-list" role="list"></div>
 
       <footer class="sidebar-foot">
+        <button id="tokens-btn" class="btn small ghost" type="button">Agent tokens</button>
         <button id="pair-btn" class="btn small ghost" type="button">Pair phone</button>
         <button id="refresh-btn" class="btn small ghost" type="button">Refresh</button>
         <button id="logout-btn" class="btn small ghost" type="button">Log out</button>
@@ -231,6 +232,24 @@
     </form>
   </dialog>
 
+  <dialog id="tokens-dialog" aria-labelledby="tokens-title">
+    <h2 id="tokens-title">Agent tokens</h2>
+    <p>Each token identifies one agent across all projects. Agents cannot administer the Hub.</p>
+    <form id="tokens-form">
+      <label>Agent name<input id="token-agent" required maxlength="80" pattern="[a-z][a-z0-9._-]{0,79}" placeholder="codex"></label>
+      <label>Label (optional)<input id="token-name" maxlength="80" placeholder="Codex on Mac"></label>
+      <button class="btn primary" type="submit">Create token</button>
+    </form>
+    <div id="token-secret-box" hidden>
+      <p>Copy this token now. It is shown only once. Set it as AGENT_BUS_TOKEN in the agent’s configuration.</p>
+      <label>New token<input id="token-secret" readonly autocomplete="off" spellcheck="false"></label>
+      <button id="token-copy" class="btn small" type="button">Copy token</button>
+    </div>
+    <p id="tokens-error" class="error" role="alert"></p>
+    <div id="tokens-list" class="stack-list compact"></div>
+    <div class="dialog-actions end"><button id="tokens-close" class="btn primary" type="button">Done</button></div>
+  </dialog>
+
   <!-- Pair device dialog -->
   <dialog id="pair-dialog" aria-labelledby="pair-title">
     <h2 id="pair-title">Pair Android App</h2>
@@ -281,6 +300,6 @@
   </dialog>
 
   <div id="mention-popup" class="mention-popup" role="listbox" aria-label="Mention suggestions" hidden></div>
-  <script src="./hub.js?v=6"></script>
+  <script src="./hub.js?v=7"></script>
 </body>
 </html>

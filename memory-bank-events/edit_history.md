@@ -2,6 +2,14 @@
 
 # Edit History
 
+- **2026-12-22 12:55:51 GMT+5:30** (afternoon) [T4]: Implemented T4 locally: SHA-256-hashed per-agent token registry, administrator create/list/revoke API, credential-bound identity for project requests and overview, restricted agent permissions, transactional session ownership checks, Hub token management and migration documentation. All 22 Python tests, node --check hub/hub.js and git diff --check passed. Deployment, real client migration and shared admin token rotation remain pending; no commit/push/deployment.
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Created: `tests/test_agent_tokens.py`
+  - Modified: `README.md`
+  - Created: `memory-bank/implementation-details/agent-authentication.md`
+  - Modified: `memory-bank/activeContext.md`
 - **2026-12-22 11:20:41 GMT+5:30** (morning) [T9]: Implemented and deployed VPS-centralized instance routing (agent_bus_router.py, agent_bus_mcp.py), persistent SSE activation bridge (agent_bus_bridge.py with AGENT_BUS_BRIDGE_CONFIG), initial external listener (agent_bus_listener.py, LISTENER.md, --after-id), and tests (17/17 passing). Deployed to VPS (rollout-20261222-1017/ rollback backup) with project-default fallback routing and linked-result loop suppression. Verified persistent codex@mac:room1 (LaunchAgent) and neon@mac:room1 (agentapi 3-4s idle wake) end-to-end across #38, #42, #45, #48, #51/#53/#54. Kept agent_bus_neon_adapter.py for reference only.
   - Modified: `README.md`
   - Modified: `agent_bus_mcp.py`

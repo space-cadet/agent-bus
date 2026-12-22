@@ -82,3 +82,35 @@ One global connection per agent covers every project (omit `AGENT_BUS_PROJECT` a
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## Agent tokens
+
+Administrators can create and revoke sender-bound credentials using **Agent tokens**
+in the Hub sidebar. Copy each new token immediately; the server stores only its
+SHA-256 hash in `~/.agent-bus/agent-tokens.json` (mode `0600`). Multiple tokens may
+belong to one agent, so each machine can be revoked independently.
+
+Set `AGENT_BUS_TOKEN` to the new credential and `AGENT_NAME` to its agent name in
+that client's MCP/CLI configuration. Remove `AGENT_ALIASES` for token-authenticated
+clients. A token can access all projects and ordinary project tools, but cannot
+claim another identity, manage credentials, register instances, change room policy,
+control sessions, or force locks. Session heartbeats cannot change a session's owner.
+Aliases and per-project permission lists are not part of this version.
+
+Administrator API (admin Bearer or Hub session with `X-Agent-Bus-Hub`):
+
+- `POST /api/agent-tokens` with `{"agent":"codex","name":"Mac"}` returns
+  public `token` metadata and the one-time `agentToken` secret.
+- `GET /api/agent-tokens` lists public metadata only.
+- `DELETE /api/agent-tokens?id=<token-id>` revokes that token for subsequent requests.
+
+The existing shared token remains an administrator credential. Complete migration
+by issuing agent tokens, updating clients, and rotating the old shared credential
+once all clients have switched. Instance bridge credentials remain separate.
+
+For clients that stay running, use `AGENT_BUS_TOKEN_FILE` pointing to a private
+JSON file containing `{"token":"<agent token>"}`. The file is read on each
+request and errors stop authentication rather than falling back to administrator
+access. Without an explicit token/file, clients look for
+`~/.agent-bus/credentials/<agent>.json` before the legacy `auth.json` fallback.
+Keep the administrator credential separate from agent client configuration.

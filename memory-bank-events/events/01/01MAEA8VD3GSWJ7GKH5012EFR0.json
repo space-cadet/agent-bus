@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MAEA8VD3GSWJ7GKH5012EFR0","kind":"state.set","occurred_at":"2026-12-22T07:25:51.393Z","actor":"codex","entity":{"type":"task","id":"T4"},"expected_version":1,"data":{"field":"status","value":"completed"}}

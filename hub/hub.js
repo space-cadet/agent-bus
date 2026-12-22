@@ -1080,6 +1080,56 @@
     URL.revokeObjectURL(a.href);
   });
 
+  async function loadAgentTokens() {
+    const { tokens } = await api('./api/agent-tokens');
+    $('tokens-list').replaceChildren(...tokens.map((token) => {
+      const revoke = el('button', 'btn small danger', 'Revoke');
+      revoke.type = 'button';
+      revoke.addEventListener('click', async () => {
+        try {
+          await api(`./api/agent-tokens?id=${encodeURIComponent(token.id)}`, { method: 'DELETE' });
+          await loadAgentTokens();
+        } catch (err) { $('tokens-error').textContent = err.message; }
+      });
+      return el('div', 'card', el('span', '', `${token.name} · ${token.agent}`), revoke);
+    }));
+    if (!tokens.length) $('tokens-list').append(el('p', 'muted-xs', 'No agent tokens yet.'));
+  }
+  function clearTokenSecret() {
+    $('token-secret').value = '';
+    $('token-secret-box').hidden = true;
+  }
+  $('tokens-btn').addEventListener('click', async () => {
+    clearTokenSecret();
+    $('tokens-error').textContent = '';
+    $('tokens-list').replaceChildren();
+    $('tokens-dialog').showModal();
+    try { await loadAgentTokens(); }
+    catch (err) { $('tokens-error').textContent = err.message; }
+  });
+  $('tokens-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('tokens-error').textContent = '';
+    clearTokenSecret();
+    const submit = $('tokens-form').querySelector('button');
+    submit.disabled = true;
+    try {
+      const data = await api('./api/agent-tokens', {
+        method: 'POST', body: JSON.stringify({ agent: $('token-agent').value, name: $('token-name').value }),
+      });
+      $('token-secret').value = data.agentToken;
+      $('token-secret-box').hidden = false;
+      await loadAgentTokens();
+    } catch (err) { $('tokens-error').textContent = err.message; }
+    finally { submit.disabled = false; }
+  });
+  $('token-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('token-secret').value); }
+    catch { $('token-secret').select(); $('tokens-error').textContent = 'Select and copy the token above.'; }
+  });
+  $('tokens-close').addEventListener('click', () => $('tokens-dialog').close());
+  $('tokens-dialog').addEventListener('close', clearTokenSecret);
+
   $('pair-btn').addEventListener('click', openPairDialog);
   $('new-pair-code').addEventListener('click', generatePairCode);
   $('copy-pair-url').addEventListener('click', async () => {
