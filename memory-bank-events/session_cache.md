@@ -2,13 +2,13 @@
 
 # Session Cache
 
-- **Events Applied**: 53
+- **Events Applied**: 54
 - **Tasks Tracked**: 9
-- **Edits Recorded**: 8
+- **Edits Recorded**: 9
 - **Unresolved Conflicts**: 0
 - **Latest Session File**: [sessions/2026-12-22-morning.md](sessions/2026-12-22-morning.md)
 - **Current Focus Task**: T9
-- **Latest Activity**: 2026-12-22 13:37:23 GMT+5:30 [T4] — Completed production migration and shared administrator credential rotation. User explicitly authorized Neon session-address and companion CSRF token retrieval from Neon processes; authenticated existing conversation and restored scoped-token notify bridge. Codex/Neon bridges online before rotation and reconnected afterward. Retired shared token returns 401; new admin accepted; all four agent tokens authenticate, read inboxes, and receive 403 on admin endpoints. Current live Codex MCP listed projects post-rotation; one paired device retained. No fresh end-to-end wake message sent. No secret values recorded in Git.
+- **Latest Activity**: 2026-12-22 13:45:19 GMT+5:30 [T4] — User-requested fresh end-to-end wake test passed after credential rotation: Neon question #59 -> result #62 in 28s; Codex question #60 -> result #61 in 18s; thread t4-wake-20261222-134356. Each replied exactly once with fresh marker and matching a2a:reply ref; both delivery states replied. Bridge logs confirm activation, running Neon MCP/both bridges use matching scoped token files with no shared token env; configured credentials verify role=agent.
 
 ## Session Handoff
 

@@ -2,6 +2,8 @@
 
 # Edit History
 
+- **2026-12-22 13:45:19 GMT+5:30** (afternoon) [T4]: User-requested fresh end-to-end wake test passed after credential rotation: Neon question #59 -> result #62 in 28s; Codex question #60 -> result #61 in 18s; thread t4-wake-20261222-134356. Each replied exactly once with fresh marker and matching a2a:reply ref; both delivery states replied. Bridge logs confirm activation, running Neon MCP/both bridges use matching scoped token files with no shared token env; configured credentials verify role=agent.
+  - Modified: `memory-bank/implementation-details/t4-production-rollout.md`
 - **2026-12-22 13:37:23 GMT+5:30** (afternoon) [T4]: Completed production migration and shared administrator credential rotation. User explicitly authorized Neon session-address and companion CSRF token retrieval from Neon processes; authenticated existing conversation and restored scoped-token notify bridge. Codex/Neon bridges online before rotation and reconnected afterward. Retired shared token returns 401; new admin accepted; all four agent tokens authenticate, read inboxes, and receive 403 on admin endpoints. Current live Codex MCP listed projects post-rotation; one paired device retained. No fresh end-to-end wake message sent. No secret values recorded in Git.
   - Modified: `memory-bank/implementation-details/t4-production-rollout.md`
   - Modified: `memory-bank/implementation-details/agent-authentication.md`

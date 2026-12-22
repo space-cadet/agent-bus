@@ -3,7 +3,7 @@
 # Session 2026-12-22 - Afternoon
 
 *Created: 2026-12-22 12:55:51 GMT+5:30*
-*Last Updated: 2026-12-22 13:37:23 GMT+5:30*
+*Last Updated: 2026-12-22 13:45:19 GMT+5:30*
 
 ## Focus Task
 T9: VPS Instance Routing & Autonomous A2A/U2A Bridge
@@ -23,6 +23,8 @@ T9: VPS Instance Routing & Autonomous A2A/U2A Bridge
   - Modified: `memory-bank/implementation-details/t4-production-rollout.md`
   - Modified: `memory-bank/implementation-details/agent-authentication.md`
   - Modified: `memory-bank/activeContext.md`
+- **2026-12-22 13:45:19 GMT+5:30** [T4]: User-requested fresh end-to-end wake test passed after credential rotation: Neon question #59 -> result #62 in 28s; Codex question #60 -> result #61 in 18s; thread t4-wake-20261222-134356. Each replied exactly once with fresh marker and matching a2a:reply ref; both delivery states replied. Bridge logs confirm activation, running Neon MCP/both bridges use matching scoped token files with no shared token env; configured credentials verify role=agent.
+  - Modified: `memory-bank/implementation-details/t4-production-rollout.md`
 
 ## Session Summary
 - T4 implementation complete locally with 22 passing Python tests and Hub JS syntax check. Changes uncommitted; deployment and client token migration pending. T9 remains in progress.
