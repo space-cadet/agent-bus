@@ -1,6 +1,7 @@
 # Per-agent authentication (T4)
 
-Implemented locally on 2026-12-22; deployment and client migration pending.
+Implemented and deployed on 2026-12-22 as 8820720. Client configurations migrated;
+administrator rotation pending. See [rollout checkpoint](t4-production-rollout.md).
 
 `AgentTokenRegistry` stores random bearer credentials as SHA-256 hashes in
 `~/.agent-bus/agent-tokens.json`, atomically replaced with mode 0600. Token IDs
@@ -21,12 +22,17 @@ reusing a session ID owned by a different agent returns an error.
 The shared administrator credential still allows caller-selected identity. Full
 production sender binding requires deployment, switching every agent to its own
 token with a matching AGENT_NAME (no AGENT_ALIASES), and rotating the previously
-shared administrator credential. No real credentials were created or changed in
-this implementation session. Per-project scopes and authorized aliases remain
+shared administrator credential. Production agent credentials were subsequently created and migrated in the
+rollout session. Per-project scopes and authorized aliases remain
 future work. Revocation applies to subsequent requests; an already-open read-only
 SSE stream ends on its existing five-minute limit.
 
-Validation: 22 Python tests passed, including five new HTTP tests for hash-only
+Validation: 23 Python tests passed, including six new authentication tests for hash-only
 storage/permissions, revocation, identity and role checks, session/lock ownership,
 remote CLI interoperability, cookie administrator/device roles, and concurrent
 senders. Hub JavaScript syntax check passed. Visual verification left to Deepak.
+
+
+Token-file lookup reads AGENT_BUS_TOKEN_FILE on each request. When unset, an
+explicit environment token takes precedence, then credentials/<agent>.json,
+then the legacy auth.json fallback. Explicit file errors stop authentication.

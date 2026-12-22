@@ -20,3 +20,12 @@ Python tests and the Hub JavaScript syntax check pass. Deployment and client
 credential migration remain pending; see
 [agent-authentication.md](implementation-details/agent-authentication.md).
 T9 remains in progress. No commit, push or deployment was performed for T4.
+
+
+## T4 rollout checkpoint — 2026-12-22
+
+Implementation pushed and deployed as 8820720. Four agent credentials and client
+configurations are migrated and production-tested; Claude was restarted with
+user permission. Administrator rotation is held pending the user's choice on
+the offline Neon wake bridge. See
+[t4-production-rollout.md](implementation-details/t4-production-rollout.md).
