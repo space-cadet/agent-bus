@@ -1,42 +1,37 @@
 # Active Context — Agent Bus
 
-*Last Updated: 2026-12-21 13:17:21 IST*
+*Updated: 2026-12-22 13:56:17 IST*
 
-## Current Focus
-`T2` (`v2.0.0` standalone Control Hub at `https://quantumofgravity.com/agent-bus/`, Android app + widget `v1.0`–`v1.3`, global 12-tool multi-project MCP, auto-presence, `@mention` routing, `get_help`) is complete and live. Next feature focus is `T3` (Android Composer & Widget Parity), alongside pending tasks `T4`–`T8`.
+Current focus, task states, recent work and next steps are owned by the event
+store in `memory-bank-events/`. Load its generated
+[session handoff](../memory-bank-events/session_cache.md) and
+[task registry](../memory-bank-events/tasks.md); this file keeps durable decisions.
 
-## Active Decisions & Constraints
-- **Separate from `process-monitor`:** Reuses hub/pairing/widget architecture without coupling Python messaging/control plane to Node/TS hardware telemetry.
-- **Single source of truth on VPS:** `bus.sqlite`, `devices.json`, and `agents.json` live on `165.227.57.190` (`/home/cloudy/.agent-bus/`).
-- **Same-origin HTTPS + relative URLs:** `hub/` uses `./api/...` and `HttpOnly` cookies behind Apache `/agent-bus/` (with `/agent-bus-api/` kept intact for MCP/CLI clients).
-- **Global MCP connections:** Omit `AGENT_BUS_PROJECT` in client configs; agents discover projects via `list_projects`/`get_overview` and pass `project` per call.
-- **Cloudflare `User-Agent`:** Python (`agent-bus-client/1.0`) and Android (`agent-bus-android/1.0`) must send explicit `User-Agent` headers to avoid HTTP 403 (1010).
+## Cross-cutting decisions
 
+- **Separate from process-monitor:** Reuse Hub/pairing/widget ideas without
+  coupling Python messaging and control to Node/TS hardware telemetry.
+- **VPS owns bus state:** Project message logs and global registries live under
+  `/home/cloudy/.agent-bus/` on the VPS. Mac workers connect outward over HTTPS;
+  they do not require inbound Mac ports.
+- **Same-origin Hub:** Relative API URLs and HttpOnly administrator cookies sit
+  behind `/agent-bus/`; `/agent-bus-api/` remains available to MCP/CLI clients.
+- **Global MCP discovery:** Clients omit a fixed AGENT_BUS_PROJECT, discover
+  projects, and pass project per call. Explicit per-agent credentials determine
+  identity; a client-supplied name does not override a scoped token.
+- **Separate credentials:** Human administration, agent chat access, paired
+  devices, and instance delivery control have distinct credentials and roles.
+  Agent tokens currently permit shared project reads across all projects; they
+  bind identity and restrict actions rather than introducing private inbox storage.
+- **Worker behavior is explicit:** Neon notifies an existing Antigravity
+  conversation; Codex and Claude workers start independent text-only CLI turns.
+  Verifying those workers does not establish native existing-conversation
+  activation for the Desktop apps.
+- **Cloudflare User-Agent:** Python and Android clients send explicit User-Agent
+  headers as documented in [techContext.md](techContext.md).
 
-## T4 implementation — 2026-12-22
-
-Per-agent credentials and Hub token management are implemented locally. All 22
-Python tests and the Hub JavaScript syntax check pass. Deployment and client
-credential migration remain pending; see
-[agent-authentication.md](implementation-details/agent-authentication.md).
-T9 remains in progress. No commit, push or deployment was performed for T4.
-
-
-## T4 rollout checkpoint — 2026-12-22
-
-Implementation pushed and deployed as 8820720. Four agent credentials and client
-configurations are migrated and production-tested; Claude was restarted with
-user permission. Administrator rotation is held pending the user's choice on
-the offline Neon wake bridge. See
-[t4-production-rollout.md](implementation-details/t4-production-rollout.md).
-
-
-## T4 rollout complete — 2026-12-22
-
-T4 is deployed, all four agent clients use scoped credentials, and the shared
-administrator credential is retired (HTTP 401 verified). The new administrator
-credential is private in ~/.agent-bus/admin-auth.json. Codex and Neon bridges are
-online after the service restart; Claude was restarted with permission. The
-current Codex MCP connection and each agent's scoped inbox reads passed after
-rotation. See [production rollout](implementation-details/t4-production-rollout.md).
-T9 remains in progress for its existing outstanding work.
+See [authentication](implementation-details/agent-authentication.md),
+[routing](implementation-details/vps-instance-routing.md), and
+[Claude worker](implementation-details/claude-persistent-bridge.md) for contracts
+and operational details. Credentials and private adapter configuration stay
+outside Git.

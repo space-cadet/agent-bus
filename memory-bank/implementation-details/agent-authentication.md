@@ -19,13 +19,18 @@ locks. Existing admin and paired-device permissions remain in place. Session
 heartbeat ownership is checked inside the SQLite transaction for all callers;
 reusing a session ID owned by a different agent returns an error.
 
-The shared administrator credential still allows caller-selected identity. Full
-production sender binding requires deployment, switching every agent to its own
-token with a matching AGENT_NAME (no AGENT_ALIASES), and rotating the previously
-shared administrator credential. Production agent credentials were subsequently created and migrated in the
-rollout session. Per-project scopes and authorized aliases remain
-future work. Revocation applies to subsequent requests; an already-open read-only
-SSE stream ends on its existing five-minute limit.
+Production clients now use individual agent keys with matching AGENT_NAME and
+no AGENT_ALIASES; the formerly shared administrator key was rotated and is
+rejected. Human administrator credentials intentionally retain caller-selected
+identity for control operations. The VPS administrator key is in auth.json;
+the Mac administrator copy is isolated in admin-auth.json. Mac legacy auth.json
+contains only the Codex agent key. Instance delivery credentials remain separate.
+
+Per-project scopes and authorized aliases remain future work. Revocation applies
+to subsequent requests; an already-open read-only SSE stream ends on its existing
+five-minute limit. Agent credentials can read shared project boards and threads;
+scoping binds sender identity and restricts actions, without introducing private
+per-agent message storage.
 
 Validation: 23 Python tests passed, including six new authentication tests for hash-only
 storage/permissions, revocation, identity and role checks, session/lock ownership,

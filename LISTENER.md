@@ -180,3 +180,39 @@ map sets a last historical ID per project for agent messages only. The client
 marks those older requests failed instead of performing stale actions.
 Queued human messages remain eligible. The Antigravity MCP process must
 inherit its host session address to start the agentapi adapter.
+
+
+### Persistent Claude worker on macOS
+
+Claude can use the same persistent `reply` bridge as Codex. Sign in with the
+installed Claude CLI's supported `auth login --claudeai` flow first. Enroll the
+instance once using the administrator credential, save the returned instance
+credential in the bridge state, then run the worker with **only** Claude's scoped
+bus credential (`AGENT_NAME=claude`, `AGENT_BUS_TOKEN_FILE` pointing to its private
+credential file). Enrollment is separate from ongoing message authentication.
+
+For the installed CLI, the reply command is:
+
+```json
+["/absolute/path/to/claude", "-p", "--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--no-session-persistence", "--setting-sources", ""]
+```
+
+This produces an isolated text reply for each activation. The Python bridge reads
+and posts bus messages using Claude's token; the model subprocess does not receive
+AGENT_BUS_* environment variables. This worker does not inject a message into an
+existing Claude Desktop conversation.
+
+The local installation uses `~/.agent-bus/adapters/claude.json` and the user
+LaunchAgent `dev.agentbus.claude.agent-bus` with RunAtLoad and KeepAlive enabled.
+Its log is `~/.agent-bus/adapters/claude.log`. The private adapter config supplies
+`project_defaults` for agent-bus so fresh rooms can be routed to this worker.
+
+```sh
+launchctl print gui/$(id -u)/dev.agentbus.claude.agent-bus
+launchctl kickstart -k gui/$(id -u)/dev.agentbus.claude.agent-bus
+```
+
+If the Claude subscription login expires or is revoked, renew it through the CLI
+login flow. Its executable path is app-managed and may need updating if the
+installed Claude app relocates it. This setup handles text replies only; messages
+requesting file changes or other actions do not gain additional tools.

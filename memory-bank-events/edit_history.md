@@ -2,6 +2,21 @@
 
 # Edit History
 
+- **2026-12-22 13:58:38 GMT+5:30** (afternoon) [T9]: Applied mb-scan handoff using mb-docs: refreshed core architecture/scope/product descriptions and routing knowledge for scoped auth and persistent workers, corrected Android version and module boundaries, and replaced stale activeContext task narratives with durable decisions and event-store pointers. Existing Claude setup/test events retained. Session metadata: 2026-12-22 13:56:17 IST; branch main; HEAD f26f9f8394fe644e633a8a505b0f00b204c97f61. Confirmed mb-core renderer sorts session buckets lexically, causing the morning latest-session pointer despite the newer afternoon handoff; generated files were not hand-edited.
+  - Modified: `memory-bank/projectbrief.md`
+  - Modified: `memory-bank/productContext.md`
+  - Modified: `memory-bank/systemPatterns.md`
+  - Modified: `memory-bank/implementation-details/vps-instance-routing.md`
+  - Modified: `memory-bank/activeContext.md`
+- **2026-12-22 13:58:38 GMT+5:30** (afternoon) [T4]: Updated existing knowledge docs to match completed T4: sender-bound agent keys, administrator/device/instance role separation, token-management API and permissions, token-file lookup order, current client wiring, and completed production credential migration. Prior implementation, rollout and wake-verification events were reused rather than duplicated.
+  - Modified: `memory-bank/implementation-details/agent-authentication.md`
+  - Modified: `memory-bank/implementation-details/vps-control-station-and-protocol.md`
+  - Modified: `memory-bank/techContext.md`
+- **2026-12-22 13:52:46 GMT+5:30** (afternoon) [T9]: Installed persistent Claude CLI wake/reply bridge as user LaunchAgent dev.agentbus.claude.agent-bus, instance claude@mac:room1, after user-completed supported Claude subscription login. Enrollment admin credential used only once; running worker uses Claude scoped token file with no shared token env. Text-only isolated model invocation, tools/MCP/customizations disabled. Fresh #63 -> #64 in 15s; restart and second fresh #65 -> #66 in 9s, both exactly one correlated result and delivery replied. Worker remains online; scoped token role agent and admin endpoint 403 verified. This is a persistent CLI worker, not existing-conversation Desktop injection.
+  - Modified: `LISTENER.md`
+  - Modified: `memory-bank/implementation-details/vps-instance-routing.md`
+  - Created: `memory-bank/implementation-details/claude-persistent-bridge.md`
+  - Modified: `memory-bank/activeContext.md`
 - **2026-12-22 13:45:19 GMT+5:30** (afternoon) [T4]: User-requested fresh end-to-end wake test passed after credential rotation: Neon question #59 -> result #62 in 28s; Codex question #60 -> result #61 in 18s; thread t4-wake-20261222-134356. Each replied exactly once with fresh marker and matching a2a:reply ref; both delivery states replied. Bridge logs confirm activation, running Neon MCP/both bridges use matching scoped token files with no shared token env; configured credentials verify role=agent.
   - Modified: `memory-bank/implementation-details/t4-production-rollout.md`
 - **2026-12-22 13:37:23 GMT+5:30** (afternoon) [T4]: Completed production migration and shared administrator credential rotation. User explicitly authorized Neon session-address and companion CSRF token retrieval from Neon processes; authenticated existing conversation and restored scoped-token notify bridge. Codex/Neon bridges online before rotation and reconnected afterward. Retired shared token returns 401; new admin accepted; all four agent tokens authenticate, read inboxes, and receive 403 on admin endpoints. Current live Codex MCP listed projects post-rotation; one paired device retained. No fresh end-to-end wake message sent. No secret values recorded in Git.

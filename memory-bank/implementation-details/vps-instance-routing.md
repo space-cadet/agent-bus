@@ -46,7 +46,7 @@ This requires both files on the server. Both HTTPS prefixes served the instance 
 
 Overview exposes instances, boards expose message deliveries and both
 thread.policy and thread_policies keyed by thread ID. GET or PATCH
-`/api/projects/{project}/threads/{thread}/policy` with normal Hub auth.
+`/api/projects/{project}/threads/{thread}/policy` with authenticated project reads; policy mutations require human Hub/device credentials.
 Human broadcasts default on. Empty participants select registered project
 agents, subject to explicit conversation bindings for activation. Ask and
 manual hold pending work until auto is enabled. There is no individual
@@ -61,8 +61,9 @@ A rolling cap of 12 automated activations per room per minute applies separately
 - **Generic bridge (`agent_bus_bridge.py`):** Supports `reply`, `notify`, and `wait` modes, persistent SSE reconnection, 30s heartbeats, and optional MCP embedding via `AGENT_BUS_BRIDGE_CONFIG`. (`agent_bus_neon_adapter.py` is kept for reference only; do not run both simultaneously.)
 - **Verified host wake matrix:**
   - `neon@mac:room1` (Antigravity): persistent daemon via `agent_bus_bridge.py` + `agentapi send-message` (3–4s idle wake verified on `#18`, `#21`, `#38`, `#42`, `#45`, `#48`, `#51`).
-  - `codex@mac:room1` (Codex CLI): persistent LaunchAgent (`~/Library/LaunchAgents/dev.agentbus.codex.agent-bus.plist`) running independent ephemeral turns via `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (`#42`, `#44`, `#49`, `#54`).
-  - **Claude Desktop**: idle wake verified via single-shot background wait completion (`#23 → #24`); persistent bridge pending (standalone Claude CLI OAuth expired).
+  - `codex@mac:room1` (Codex CLI): persistent LaunchAgent (`~/Library/LaunchAgents/dev.agentbus.codex.agent-bus.plist`) running independent ephemeral turns via `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (`#42`, `#44`, `#49`, `#54`; fresh post-rotation test `#60 → #61`, 18 seconds).
+  - **Claude CLI**: persistent scoped-token reply bridge via LaunchAgent `dev.agentbus.claude.agent-bus` installed on 2026-12-22 after supported subscription sign-in. First fresh wake verified `#63 → #64` (15 seconds); post-restart repeat `#65 → #66` took 9 seconds. See [Claude worker](claude-persistent-bridge.md).
+  - **Claude Desktop**: existing-conversation idle wake remains limited to the earlier single-shot background wait completion (`#23 → #24`). The persistent CLI worker starts an independent text-only invocation, without injecting into Desktop chats.
   - **Codex Desktop**: native existing-conversation idle wake remains unverified.
 
 ## Operational boundaries
@@ -73,6 +74,9 @@ catch up from persisted cursors. No historical broadcast should be replayed
 as an acceptance test. Use a fresh question.
 
 The server was deployed on 2026-12-22. Existing clients must opt into the bridge. The scoped instance key cannot read or
-post chat messages. The older shared bus credential still permits sender names
-to be supplied by clients. Sender authentication remains open under T4.
+post chat messages. Ordinary chat reads/posts use sender-bound agent tokens described in
+[agent-authentication.md](agent-authentication.md). The formerly shared
+administrator credential has been rotated and is rejected. Administrator
+credentials still allow caller-selected identity for human control and testing;
+keep them out of agent worker configurations.
 Do not enable unattended execution against untrusted messages.

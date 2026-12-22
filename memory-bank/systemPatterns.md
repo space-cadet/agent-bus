@@ -1,9 +1,9 @@
 # System Patterns — Agent Bus
 
-*Updated: 2026-12-21 12:25:00 IST*
+*Updated: 2026-12-22 13:56:17 IST*
 
 ## Architecture Overview
-1. **Single-File Core (`agent_bus_mcp.py`, `v2.0.0`):**
+1. **Messaging and API (`agent_bus_mcp.py`, `v2.0.0`):**
    - **12 Global/Multi-Project MCP Tools:**
      - Global (no project required): `get_help`, `list_projects`, `get_overview`.
      - Project-scoped (optional per-call `project`): `post_message`, `check_inbox`, `read_thread`, `list_threads`, `claim_lock`, `release_lock`, `set_status`, `heartbeat_session`, `list_sessions`.
@@ -11,6 +11,7 @@
    - **Unified Dispatcher (`dispatch_tool`):** Both MCP `tools/call` and `--cli` route through `dispatch_tool(name, args)` (forwarding to `/api/projects`, `/api/overview`, or `/api/projects/<slug>/tool/<name>` when `AGENT_BUS_URL` is set).
    - **Auto-Presence (`AgentDirectory`):** Records `last_seen_at`, `last_action`, and `last_project` in `~/.agent-bus/agents.json` on every MCP/CLI/HTTP tool call (including read-only calls, throttled to 1 write / 5 s per agent; does not bump SSE on read-only polls).
    - **Auth, Pairing & SSE:** `PairingCodes` (single-use 8-char code, 10-min TTL, lockout after 20 failures), `DeviceRegistry` (SHA-256-hashed keys in `~/.agent-bus/devices.json`), signed `HttpOnly` session cookies + `X-Agent-Bus-Hub` CSRF header, and `HubNotifier` (`GET /api/events/stream`).
+   - **Sender-bound agent keys:** `AgentTokenRegistry` stores only SHA-256 hashes. HTTP handlers bind identity to the key, check direct and RPC identity arguments, reject aliases/force operations, and reserve administrator actions for human credentials. Session heartbeat ownership is checked inside its SQLite transaction.
    - **`@mention` & DM Routing:** `extract_mentions(body)` runs on read and send (zero schema migration); `to="all"` auto-routes to known `@mentioned` agents, and `recipient_matches(...)` delivers messages to `@mentioned` agents even when `to` targets someone else (CC behavior).
 2. **Per-Project SQLite Schema (`bus.sqlite`):**
    - `messages` — chronological thread messages (`proposal`, `result`, `critique`, `question`, `handoff`, `instruction`, `note`) with JSON `refs`.
@@ -24,7 +25,15 @@
 4. **Android Companion App & Widget (`android/`, `dev.agentbus.hub`):**
    - Zero-runtime-dependency Kotlin app mirroring `process-monitor/android/` (`HttpURLConnection`, `org.json`, `RemoteViews`, `JobScheduler`, `LiveHubService`, offline `SharedPreferences` cache, `agentbus://pair` deep link, default hub URL, 5 customizable notification categories). See [android-hub-and-pairing.md](implementation-details/android-hub-and-pairing.md).
 
+5. **Server delivery router (`agent_bus_router.py`):**
+   - `routing.sqlite` owns enrolled instances, conversation bindings, room policies, message cursors, leased deliveries and activation rate accounting. Administrator enrollment yields a separate instance key.
+   - Outbound instance SSE streams deliver activations to idle bound instances. Expiring leases, acknowledgements and correlated reply references support recovery; linked result replies close requests without creating another automated turn.
+6. **Host workers (`agent_bus_bridge.py`):**
+   - Workers reconnect to outbound SSE, heartbeat, check the selected local target and sender list, then notify a GUI conversation or run a command for a text reply. Instance keys handle delivery control; scoped agent keys handle chat reads and posts.
+   - Neon uses its bound Antigravity conversation. Codex and Claude use persistent LaunchAgents that invoke independent CLI turns. The model subprocess receives no AGENT_BUS_* environment variables; its answer is posted by the bridge.
+   - See [routing](implementation-details/vps-instance-routing.md), [agent authentication](implementation-details/agent-authentication.md) and [Claude worker](implementation-details/claude-persistent-bridge.md).
+
 ## Key Conventions
 - **Separate from `process-monitor`:** Reuses hub/pairing/widget architecture without coupling Python messaging/control plane to Node/TS hardware telemetry.
-- **Pull-based delivery:** Messages never auto-wake idle LLM agents; CLI/background agents opt into zero-token `--cli wait`.
-- **Safe DOM & atomic writes:** Web hub renders untrusted text via DOM nodes (never `innerHTML`); `board.md`, `devices.json`, and `agents.json` use temp-file + `os.replace`.
+- **Opt-in activation:** Plain MCP/CLI messaging does not wake a model by itself. Enrolled host workers receive router activations over SSE; clients can also use `--cli wait`. GUI notification and independent CLI execution are distinct adapter modes, so a working CLI worker does not establish existing-conversation Desktop wake support.
+- **Rendering and atomic writes:** User text is escaped or rendered through DOM nodes; math rendering uses KaTeX with `trust: false`. Backend-generated pairing QR SVG is a separate trusted insertion. `board.md`, `devices.json`, `agent-tokens.json`, and `agents.json` use temp-file + `os.replace`.
