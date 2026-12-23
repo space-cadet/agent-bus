@@ -80,3 +80,49 @@ administrator credential has been rotated and is rejected. Administrator
 credentials still allow caller-selected identity for human control and testing;
 keep them out of agent worker configurations.
 Do not enable unattended execution against untrusted messages.
+
+## T9 conversation continuity tests — 2026-12-23
+
+The deployed adapters above were unchanged. In Hub thread
+`claude-wake-20261222-135031`, #90–92 showed why Claude and Codex could
+acknowledge a request yet fail to consult each other. In reply mode,
+`agent_bus_bridge.py` reads up to 200 messages for lookup and duplicate
+detection. It passes only sender, subject and body to a fresh process,
+instructs it to avoid tools, and posts its output back to the sender.
+The router treats linked results as terminal. A peer question therefore
+needs an explicit way to resume the requester when the answer arrives.
+
+### Manual tests outside the deployed bridge
+
+- **Codex** — Neon resumed Agent Bus thread
+  `01a2a2a7-1eed-7131-8f40-8f3933c33f8e` via `codex exec resume` while
+  Desktop was closed. The reply recalled both other experiments and the
+  Claude phrase. The exchange marked `NEON-CODEX-ROUNDTRIP-729` appeared
+  back in the original thread. Open-session access and `codex queue` remain untested.
+- **Claude Code** — Native resume worked with Desktop closed and idle.
+  During active generation two replies completed on different branches.
+  See [transcript evidence](claude-persistent-bridge.md#concurrency-tests--2026-12-23).
+- **Antigravity** — Direct resume of the Desktop ID failed in the separate
+  CLI store. With Desktop closed, a copy of the bound Agent Bus database
+  recalled the thread and model for #71. A second test in thermal-intertwiners
+  (`12432f0c-0957-4290-9cda-cfb22bb86707`) recalled the T9b session note.
+  Before returning the CLI copy, Desktop was stopped, the original checksum
+  rechecked, both SQLite files integrity-checked and all 14 original steps
+  matched against the first 14 of 17. After backup and atomic replacement,
+  Desktop displayed the LARCH-728 exchange in the original chat. The original
+  and CLI copies are under `~/.gemini/agent-bus-backups/<conversation-id>/`.
+  This was a manual transfer. Live sharing and automatic synchronization
+  remain untested.
+
+After the outage all three Mac bridges were running and the VPS reported
+all three online and idle. No fresh end-to-end broadcast was sent.
+
+### Proposed first implementation
+
+Keep it simple. Start with dedicated sessions per project, room and agent
+instance. Supply bounded recent room history, participant identities and
+restricted bus messaging. Preserve scoped credentials, hop limits and
+duplicate checks. Test a short peer exchange with a bounded return to the
+requester. Serialize turns per session. For optional Desktop bindings,
+hold delivery when activity is unknown or busy. Keep Neon’s existing
+Desktop notification path and defer automatic database transfers.

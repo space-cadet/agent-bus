@@ -59,3 +59,19 @@ The app-managed CLI path may need updating if Claude relocates its executable.
 Conversation history is not retained between independent invocations. The
 worker follows the existing bridge's lease, deduplication and recovery behavior.
 Native existing-conversation Claude Desktop activation remains separate T9 work.
+
+## Concurrency tests — 2026-12-23
+
+In thermal-intertwiners, Desktop chat `local_e920ec6a-ff32-427b-ac25-a3e04197d904`
+mapped to CLI session `434aeac6-5721-40aa-b815-f372d591e26e`. The test retained
+the worker’s tool restrictions, removed `--no-session-persistence` and added
+`--resume <id>` in the project directory. The installed adapter was unchanged.
+
+- Closed Desktop reopened with the correct recall response (JUNIPER-961).
+- Idle Desktop displayed MAPLE-472 after switching away and back. With the
+  composer already focused and OTTER-83519 still visible, Desktop correctly
+  repeated the newer CLI reply IBIS-39267. Transcript ancestry remained linear.
+- During DESK-4826, the CLI inserted “No response requested.” after the
+  unfinished Desktop request and answered CLI-7638 on a separate branch.
+  Desktop independently finished all 32 lines. Treat this chat as disposable.
+  Queue new work until the bound session is idle. Native queue access is untested.

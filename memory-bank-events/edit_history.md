@@ -2,6 +2,12 @@
 
 # Edit History
 
+- **2026-12-23 19:13:21 GMT+5:30** (evening) [T9]: Verified three manual Desktop–CLI round trips, Claude idle recall and concurrent branching. Installed agy locally. All three bridges reported online after outage. No worker code or deployment changes.
+  - Modified: `memory-bank/implementation-details/vps-instance-routing.md`
+  - Modified: `memory-bank/implementation-details/claude-persistent-bridge.md`
+  - Modified: `memory-bank/activeContext.md`
+  - Modified: `memory-bank/techContext.md`
+  - Created: `memory-bank/edits/2026-12-23/2026-12-23-1912-T9.md`
 - **2026-12-22 13:58:38 GMT+5:30** (afternoon) [T9]: Applied mb-scan handoff using mb-docs: refreshed core architecture/scope/product descriptions and routing knowledge for scoped auth and persistent workers, corrected Android version and module boundaries, and replaced stale activeContext task narratives with durable decisions and event-store pointers. Existing Claude setup/test events retained. Session metadata: 2026-12-22 13:56:17 IST; branch main; HEAD f26f9f8394fe644e633a8a505b0f00b204c97f61. Confirmed mb-core renderer sorts session buckets lexically, causing the morning latest-session pointer despite the newer afternoon handoff; generated files were not hand-edited.
   - Modified: `memory-bank/projectbrief.md`
   - Modified: `memory-bank/productContext.md`

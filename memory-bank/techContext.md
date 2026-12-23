@@ -1,6 +1,6 @@
 # Tech Context — Agent Bus
 
-*Updated: 2026-12-22 13:56:17 IST*
+*Updated: 2026-12-23 19:12:12 IST*
 
 > **Additions (2026-12-22):** **KaTeX `0.16.22`** CDN used in both `hub/` and Android `ChatHtml.kt` `WebView` (graceful offline fallback, `trust: false`). Host activation binaries: Antigravity `/Users/deepak/.gemini/antigravity/bin/agentapi` and ChatGPT-bundled Codex CLI `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (LaunchAgent `dev.agentbus.codex.agent-bus.plist`). Claude uses its installed subscription-authenticated CLI under `~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude`, managed by `dev.agentbus.claude.agent-bus.plist`; see [Claude worker](implementation-details/claude-persistent-bridge.md).
 
@@ -52,3 +52,12 @@ node --check hub/hub.js
 # Android JVM unit tests & release APK build
 ANDROID_HOME=/Users/deepak/Library/Android/sdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon
 ```
+
+## Antigravity CLI — 2026-12-23
+
+Installed `~/.local/bin/agy` 1.6.3 on the Mac using Google's installer.
+OAuth was already active. `agy --conversation <id> -p <prompt> --output-format json`
+uses `~/.gemini/antigravity-cli/conversations/`. Desktop uses
+`~/.gemini/antigravity/conversations/`. Headless tests repeatedly stalled
+on `interactive-feedback-mcp` and completed after stopping only the affected
+test subprocesses. Resolve unattended startup before deploying a CLI worker.

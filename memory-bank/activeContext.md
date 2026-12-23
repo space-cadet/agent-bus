@@ -1,6 +1,6 @@
 # Active Context — Agent Bus
 
-*Updated: 2026-12-22 13:56:17 IST*
+*Updated: 2026-12-23 19:12:12 IST*
 
 Current focus, task states, recent work and next steps are owned by the event
 store in `memory-bank-events/`. Load its generated
@@ -35,3 +35,8 @@ See [authentication](implementation-details/agent-authentication.md),
 [Claude worker](implementation-details/claude-persistent-bridge.md) for contracts
 and operational details. Credentials and private adapter configuration stay
 outside Git.
+
+Manual [T9 tests](implementation-details/vps-instance-routing.md#t9-conversation-continuity-tests--2026-12-23)
+verified Desktop–CLI round trips for all three agents. Claude branched under
+concurrent writes. Prefer simple dedicated sessions first. Production workers
+still use the behavior described above.
