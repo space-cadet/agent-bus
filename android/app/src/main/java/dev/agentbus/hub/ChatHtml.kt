@@ -71,6 +71,7 @@ object ChatHtml {
   .kind.critique { color: var(--red); border-color: rgba(248,113,113,0.4); }
   .subj { font-size: 13.5px; font-weight: 600; margin-bottom: 3px; color: var(--text); }
   .body { font-size: 14px; white-space: pre-wrap; word-break: break-word; color: var(--soft); }
+  .refs { font-size: 10.5px; color: var(--muted); margin-top: 4px; }
   .mention {
     display: inline-block; color: var(--accent);
     background: rgba(96, 165, 250, 0.16);
@@ -101,6 +102,7 @@ object ChatHtml {
   .deliv {
     font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
     border: 1px solid var(--border); color: var(--muted); background: var(--surface);
+    cursor: pointer;
   }
   .deliv.replied { color: var(--green); border-color: rgba(74,222,128,0.4); }
   .deliv.processing, .deliv.delivered { color: var(--accent); border-color: rgba(96,165,250,0.4); }
@@ -172,7 +174,18 @@ object ChatHtml {
     return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   }
 
-  window.renderMessages = function(msgs, scrollBottom) {
+  function fmtDeliveryState(state) {
+    if (state === 'queued_offline') return 'queued';
+    return String(state || 'sent').replace('_', ' ');
+  }
+
+  function isNearBottom() {
+    return (document.documentElement.scrollHeight - window.scrollY - window.innerHeight) < 140;
+  }
+
+  window.renderMessages = function(msgs, scrollMode) {
+    const shouldAuto = scrollMode === 'auto' && isNearBottom();
+    const prevCount = lastMessages.length;
     lastMessages = msgs || [];
     const feed = document.getElementById('feed');
     if (!lastMessages.length) {
@@ -186,6 +199,9 @@ object ChatHtml {
       if (subjEl) appendRich(subjEl, msg.subject);
       const bodyEl = el('div', 'body');
       appendRich(bodyEl, msg.body);
+      const refsEl = Array.isArray(msg.refs) && msg.refs.length
+        ? el('div', 'refs', 'Refs: ' + msg.refs.join(', '))
+        : null;
       const reply = el('button', 'reply-btn', 'Reply');
       reply.type = 'button';
       reply.onclick = () => {
@@ -195,9 +211,19 @@ object ChatHtml {
       };
       const delivs = Array.isArray(msg.deliveries) ? msg.deliveries : [];
       const delivStrip = delivs.length
-        ? el('div', 'deliv-strip', ...delivs.map((d) =>
-            el('span', 'deliv ' + (d.state || 'sent'), (d.agent || d.instance_id || '?') + ': ' + String(d.state || 'sent').replace('_', ' '))
-          ))
+        ? el('div', 'deliv-strip', ...delivs.map((d) => {
+            const st = d.state || 'sent';
+            const target = d.agent || d.instance_id || '?';
+            const pill = el('span', 'deliv ' + st, target + ': ' + fmtDeliveryState(st));
+            pill.setAttribute('role', 'button');
+            if (d.error) pill.title = d.error;
+            pill.onclick = () => {
+              if (window.AndroidBridge && window.AndroidBridge.onDeliveryTap) {
+                window.AndroidBridge.onDeliveryTap(String(target), String(st), String(d.error || ''));
+              }
+            };
+            return pill;
+          }))
         : null;
       return el('div', 'row' + (mine ? ' mine' : ''),
         el('div', 'bubble',
@@ -208,13 +234,14 @@ object ChatHtml {
             el('span', '', '#' + msg.id)
           ),
           subjEl,
-          bodyEl
+          bodyEl,
+          refsEl
         ),
         delivStrip,
         el('div', 'foot', el('span', '', fmtTime(msg.createdAt)), reply)
       );
     }));
-    if (scrollBottom) {
+    if (scrollMode === true || (shouldAuto && lastMessages.length > prevCount)) {
       requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight));
     }
   };

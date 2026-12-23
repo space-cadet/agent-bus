@@ -1,0 +1,397 @@
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import agent_bus_bridge as bridge
+import agent_bus_listener as listener
+
+
+def make_msg(mid, sender="deepak", target="claude", body="hi", kind="question", subject="test", refs=None):
+    return {
+        "id": mid,
+        "from": sender,
+        "to": target,
+        "kind": kind,
+        "subject": subject,
+        "body": body,
+        "refs": refs or [],
+    }
+
+
+class FakeBus:
+    REMOTE_URL = "http://127.0.0.1:9999"
+
+    def __init__(self, base_dir, rows):
+        self.BASE_BUS_DIR = Path(base_dir)
+        self.rows = list(rows)
+        self.posts = []
+
+    def get_remote_token(self):
+        return "tok"
+
+    def dispatch_tool(self, tool, args):
+        if tool == "read_thread":
+            return {"messages": list(self.rows)}
+        if tool == "post_message":
+            self.posts.append(args)
+            mid = max((r["id"] for r in self.rows), default=0) + 1
+            row = {
+                "id": mid,
+                "from": args.get("from", "claude"),
+                "to": args["to"],
+                "kind": args["kind"],
+                "subject": args["subject"],
+                "body": args["body"],
+                "refs": args.get("refs", []),
+            }
+            self.rows.append(row)
+            return {"id": mid}
+        raise AssertionError(f"Unexpected tool: {tool}")
+
+
+class BridgeHelpersTests(unittest.TestCase):
+    def test_build_prompt_includes_context_and_respects_bounds(self):
+        rows = [
+            make_msg(1, "deepak", "all", "first " + "x" * 200),
+            make_msg(2, "codex", "deepak", "second reply"),
+            make_msg(3, "deepak", "claude", "latest question"),
+        ]
+        cfg = {
+            "senders": ["deepak", "codex", "claude", "all"],
+            "history_limit": 2,
+            "history_chars": 500,
+            "structured_replies": True,
+            "max_outgoing_messages": 2,
+        }
+        prompt = bridge.build_prompt("claude", "claude@mac:room1", "agent-bus", "room-a", rows[-1], rows, cfg)
+        self.assertIn("You are claude (instance claude@mac:room1)", prompt)
+        self.assertIn("Project: agent-bus | Thread: room-a", prompt)
+        self.assertIn("Participants: claude, codex, deepak", prompt)
+        self.assertIn("Allowed outgoing targets: codex, deepak", prompt)
+        self.assertIn('"second reply"', prompt)
+        self.assertEqual(prompt.count('"latest question"'), 1)
+
+    def test_build_prompt_legacy_mode(self):
+        msg = make_msg(1, "deepak", "claude", "hello")
+        prompt = bridge.build_prompt("claude", "i", "p", "r", msg, [msg], {"include_context": False})
+        self.assertTrue(prompt.startswith("Respond briefly in plain text"))
+        self.assertNotIn("Recent thread history", prompt)
+
+    def test_parse_reply_variants(self):
+        reply, out = bridge.parse_reply("plain answer", "claude", ["codex", "deepak"])
+        self.assertEqual((reply, out), ("plain answer", []))
+
+        payload = json.dumps({
+            "reply": "Checking with Codex.",
+            "messages": [
+                {"to": "codex", "kind": "question", "subject": "Check", "body": "What mode?"},
+                {"to": "claude", "kind": "question", "body": "self blocked"},
+                {"to": "all", "kind": "question", "body": "broadcast blocked"},
+                {"to": "evil", "kind": "question", "body": "unknown blocked"},
+                {"to": "deepak", "kind": "invalid", "body": "bad kind"},
+                {"to": "deepak", "kind": "status", "body": "Update"},
+                {"to": "codex", "kind": "note", "body": "over cap"},
+            ],
+        })
+        reply, out = bridge.parse_reply(f"```json\n{payload}\n```", "claude", ["codex", "deepak"], max_messages=2)
+        self.assertEqual(reply, "Checking with Codex.")
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]["to"], "codex")
+        self.assertEqual(out[1]["to"], "deepak")
+
+        broken, out = bridge.parse_reply('{"not_reply": 123}', "claude", ["codex"])
+        self.assertEqual((broken, out), ('{"not_reply": 123}', []))
+
+    def test_extract_codex_json(self):
+        stream = "\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "thr-123"}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "item.completed", "item": {"type": "reasoning", "text": "thinking"}}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "first"}}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "final"}}),
+        ])
+        self.assertEqual(bridge.extract_codex_json(stream), ("final", "thr-123"))
+        self.assertEqual(bridge.extract_codex_json("plain text"), ("plain text", None))
+
+    def test_resolve_session_command(self):
+        claude_cfg = {
+            "session_driver": "claude",
+            "command": ["claude", "-p", "--no-session-persistence", "--tools", ""],
+        }
+        argv1, entry1, is_jsonl = bridge.resolve_session_command(claude_cfg, None)
+        self.assertFalse(is_jsonl)
+        self.assertNotIn("--no-session-persistence", argv1)
+        self.assertIn("--session-id", argv1)
+        self.assertEqual(entry1["driver"], "claude")
+        argv2, entry2, _ = bridge.resolve_session_command(claude_cfg, entry1)
+        self.assertIn("--resume", argv2)
+        self.assertEqual(argv2[-1], entry1["id"])
+        self.assertEqual(entry2, entry1)
+
+        codex_cfg = {
+            "session_driver": "codex",
+            "command": ["codex", "exec", "--ephemeral", "--sandbox", "read-only", "-"],
+        }
+        cargv1, centry1, cjson1 = bridge.resolve_session_command(codex_cfg, None)
+        self.assertTrue(cjson1)
+        self.assertIsNone(centry1)
+        self.assertEqual(cargv1, ["codex", "exec", "--sandbox", "read-only", "--json", "-"])
+        cargv2, _, cjson2 = bridge.resolve_session_command(codex_cfg, {"driver": "codex", "id": "sid-9"})
+        self.assertTrue(cjson2)
+        self.assertEqual(cargv2, ["codex", "exec", "--sandbox", "read-only", "resume", "--json", "sid-9", "-"])
+
+        with self.assertRaises(ValueError):
+            bridge.resolve_session_command({"session_driver": "unknown", "command": ["x"]}, None)
+
+        agy_cfg = {
+            "session_driver": "agy",
+            "command": ["agy", "--no-server", "--input-format", "stream-json", "--output-format", "stream-json"],
+        }
+        aargv1, aentry1, ajson1 = bridge.resolve_session_command(agy_cfg, None)
+        self.assertTrue(ajson1)
+        self.assertIsNone(aentry1)
+        self.assertEqual(aargv1, agy_cfg["command"])
+        aargv2, aentry2, ajson2 = bridge.resolve_session_command(agy_cfg, {"driver": "agy", "id": "cid-7"})
+        self.assertTrue(ajson2)
+        self.assertEqual(aargv2, agy_cfg["command"] + ["--conversation", "cid-7"])
+        self.assertEqual(aentry2, {"driver": "agy", "id": "cid-7"})
+
+    def test_extract_agy_json_and_input(self):
+        inp = json.loads(bridge.format_agy_input("hello"))
+        self.assertEqual(inp, {"event": "user", "message": {"role": "user", "content": "hello"}})
+        stream = "\n".join([
+            json.dumps({"event": "init", "conversation_id": "cid-1"}),
+            json.dumps({
+                "event": "result",
+                "result": {"conversation_id": "cid-1", "status": "SUCCESS", "response": "answer\n"},
+            }),
+        ])
+        self.assertEqual(bridge.extract_agy_json(stream), ("answer", "cid-1"))
+        timeout_stream = json.dumps({
+            "event": "result",
+            "result": {"conversation_id": "cid-1", "status": "SUCCESS", "response": "", "finished_reason": "print_timeout"},
+        })
+        with self.assertRaisesRegex(RuntimeError, "print_timeout"):
+            bridge.extract_agy_json(timeout_stream)
+        self.assertEqual(bridge.extract_agy_json("plain"), ("plain", None))
+
+
+class BridgeHandleTests(unittest.TestCase):
+    def _make_bridge(self, tmp, cfg, rows):
+        bus = FakeBus(tmp, rows)
+        b = bridge.Bridge(bus, cfg)
+        b.state = {"credential": "cred", "agent": cfg["registration"]["agent"]}
+        acks = []
+        b.request = lambda path, body=None, stream=False, admin=False: acks.append((path, body)) or {}
+        return b, bus, acks
+
+    def _event(self, did, mid, sender="deepak", agent="claude", target="claude-ephemeral", room="r1"):
+        return {
+            "delivery_id": did,
+            "message_id": mid,
+            "project": "agent-bus",
+            "thread_id": room,
+            "from": sender,
+            "to": agent,
+            "target_conv_id": target,
+            "lease_id": f"lease-{did}",
+            "lease_expires_at": time.time() + 60,
+        }
+
+    def test_persistent_claude_session_and_structured_outgoing(self):
+        cfg = {
+            "mode": "reply",
+            "session_driver": "claude",
+            "structured_replies": True,
+            "senders": ["deepak", "codex", "claude"],
+            "command": ["claude", "-p", "--no-session-persistence", "--tools", ""],
+            "registration": {
+                "agent": "claude",
+                "instance_id": "claude@mac:room1",
+                "conversations": [],
+                "project_defaults": {"agent-bus": "claude-ephemeral"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [make_msg(1, "deepak", "claude", "Ask Codex about persistence")]
+            b, bus, acks = self._make_bridge(tmp, cfg, rows)
+            calls = []
+
+            def fake_run(argv, prompt, timeout, cwd=None):
+                calls.append((argv, prompt, timeout, cwd))
+                if len(calls) == 1:
+                    return json.dumps({
+                        "reply": "Asking Codex now.",
+                        "messages": [{"to": "codex", "kind": "question", "body": "Persistent?"}],
+                    })
+                return "Yes, we remember turn 1."
+
+            with patch.object(bridge, "run_command", side_effect=fake_run):
+                self.assertTrue(b.handle(self._event("d1", 1)))
+                self.assertEqual(len(bus.posts), 2)
+                self.assertEqual(bus.posts[0]["kind"], "result")
+                self.assertEqual(bus.posts[0]["refs"], ["a2a:reply:1"])
+                self.assertEqual(bus.posts[1]["to"], "codex")
+                self.assertEqual(bus.posts[1]["kind"], "question")
+                self.assertEqual(bus.posts[1]["refs"], ["a2a:from:1"])
+                self.assertNotIn("agent-bus/r1", b.state.get("pending_deliveries", {}))
+
+                sid = b.state["sessions"]["agent-bus/r1"]["id"]
+                self.assertIn("--session-id", calls[0][0])
+                self.assertIn(sid, calls[0][0])
+
+                bus.rows.append(make_msg(10, "deepak", "claude", "Remember turn 1?"))
+                self.assertTrue(b.handle(self._event("d2", 10)))
+                self.assertIn("--resume", calls[1][0])
+                self.assertEqual(calls[1][0][-1], sid)
+                self.assertEqual(calls[0][3], calls[1][3])
+                self.assertIn("Asking Codex now.", calls[1][1])
+                self.assertTrue(any(a[1]["state"] == "replied" for a in acks))
+
+    def test_persistent_codex_captures_and_resumes_thread_id(self):
+        cfg = {
+            "mode": "reply",
+            "session_driver": "codex",
+            "senders": ["deepak", "codex"],
+            "command": ["codex", "exec", "--ephemeral", "--sandbox", "read-only", "-"],
+            "registration": {
+                "agent": "codex",
+                "instance_id": "codex@mac:room1",
+                "conversations": [],
+                "project_defaults": {"agent-bus": "codex-ephemeral"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            b, bus, _ = self._make_bridge(tmp, cfg, [make_msg(1, "deepak", "codex", "first")])
+            calls = []
+
+            def fake_run(argv, prompt, timeout, cwd=None):
+                calls.append((argv, cwd))
+                return "\n".join([
+                    json.dumps({"type": "thread.started", "thread_id": "codex-thr-42"}),
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}}),
+                ])
+
+            with patch.object(bridge, "run_command", side_effect=fake_run):
+                self.assertTrue(b.handle(self._event("d1", 1, agent="codex", target="codex-ephemeral")))
+                self.assertEqual(b.state["sessions"]["agent-bus/r1"], {"driver": "codex", "id": "codex-thr-42"})
+                bus.rows.append(make_msg(3, "deepak", "codex", "second"))
+                self.assertTrue(b.handle(self._event("d2", 3, agent="codex", target="codex-ephemeral")))
+                self.assertIn("resume", calls[1][0])
+                self.assertIn("codex-thr-42", calls[1][0])
+                self.assertEqual(calls[0][1], calls[1][1])
+
+    def test_persistent_agy_captures_and_resumes_conversation_id(self):
+        cfg = {
+            "mode": "reply",
+            "session_driver": "agy",
+            "senders": ["deepak", "neon"],
+            "command": ["agy", "--no-server", "--sandbox", "--mode", "plan", "--input-format", "stream-json", "--output-format", "stream-json"],
+            "registration": {
+                "agent": "neon",
+                "instance_id": "neon@mac:room1",
+                "conversations": [],
+                "project_defaults": {"agent-bus": "neon-persistent"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            b, bus, _ = self._make_bridge(tmp, cfg, [make_msg(1, "deepak", "neon", "first")])
+            calls = []
+
+            def fake_run(argv, prompt, timeout, cwd=None):
+                calls.append((argv, prompt, cwd))
+                payload = json.loads(prompt)
+                self.assertEqual(payload["event"], "user")
+                return "\n".join([
+                    json.dumps({"event": "init", "conversation_id": "agy-conv-77"}),
+                    json.dumps({"event": "result", "result": {"conversation_id": "agy-conv-77", "status": "SUCCESS", "response": "ok"}}),
+                ])
+
+            with patch.object(bridge, "run_command", side_effect=fake_run):
+                self.assertTrue(b.handle(self._event("d1", 1, agent="neon", target="neon-persistent")))
+                self.assertEqual(b.state["sessions"]["agent-bus/r1"], {"driver": "agy", "id": "agy-conv-77"})
+                bus.rows.append(make_msg(3, "deepak", "neon", "second"))
+                self.assertTrue(b.handle(self._event("d2", 3, agent="neon", target="neon-persistent")))
+                self.assertIn("--conversation", calls[1][0])
+                self.assertIn("agy-conv-77", calls[1][0])
+                self.assertEqual(calls[0][2], calls[1][2])
+
+    def test_pending_clears_after_failure_and_blocks_duplicate_crash_guard(self):
+        cfg = {
+            "mode": "reply",
+            "senders": ["deepak", "claude"],
+            "command": ["claude"],
+            "registration": {
+                "agent": "claude",
+                "instance_id": "claude@mac:room1",
+                "conversations": [],
+                "project_defaults": {"agent-bus": "claude-ephemeral"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            b, bus, acks = self._make_bridge(tmp, cfg, [make_msg(1, "deepak", "claude", "boom")])
+            with patch.object(bridge, "run_command", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    b.handle(self._event("d1", 1))
+            self.assertNotIn("agent-bus/r1", b.state.get("pending_deliveries", {}))
+            self.assertEqual(acks[-1][1]["state"], "failed")
+
+            b.state["pending_deliveries"]["agent-bus/r1"] = "d1"
+            self.assertFalse(b.handle(self._event("d1", 1)))
+            self.assertEqual(acks[-1][1]["error"], "Manual review required before repeat activation")
+
+            bus.rows.append(make_msg(2, "claude", "deepak", "done", kind="result", refs=["a2a:reply:1"]))
+            self.assertTrue(b.handle(self._event("d1", 1)))
+            self.assertNotIn("agent-bus/r1", b.state["pending_deliveries"])
+
+    def test_same_session_calls_are_serialized(self):
+        cfg = {
+            "mode": "reply",
+            "senders": ["deepak", "claude"],
+            "command": ["claude"],
+            "registration": {
+                "agent": "claude",
+                "instance_id": "claude@mac:room1",
+                "conversations": [],
+                "project_defaults": {"agent-bus": "claude-ephemeral"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            b, _, _ = self._make_bridge(
+                tmp, cfg, [make_msg(1, "deepak", "claude", "a"), make_msg(2, "deepak", "claude", "b")]
+            )
+            active = 0
+            max_active = 0
+            guard = threading.Lock()
+
+            def slow_run(argv, prompt, timeout, cwd=None):
+                nonlocal active, max_active
+                with guard:
+                    active += 1
+                    max_active = max(max_active, active)
+                time.sleep(0.05)
+                with guard:
+                    active -= 1
+                return "ok"
+
+            with patch.object(bridge, "run_command", side_effect=slow_run):
+                t1 = threading.Thread(target=b.handle, args=(self._event("d1", 1),))
+                t2 = threading.Thread(target=b.handle, args=(self._event("d2", 2),))
+                t1.start()
+                t2.start()
+                t1.join()
+                t2.join()
+            self.assertEqual(max_active, 1)
+
+    def test_run_command_respects_stable_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stable = Path(tmp) / "nested" / "session"
+            cmd = [sys.executable, "-c", "import os;print(os.getcwd())"]
+            out = listener.run_command(cmd, "", 5, cwd=stable)
+            self.assertEqual(Path(out).resolve(), stable.resolve())
+            self.assertTrue(stable.is_dir())

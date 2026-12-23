@@ -133,6 +133,21 @@ class Router:
                 )
                 result = {"ok": True}
             info["state"] = name(data.get("state", info.get("state", "idle")))
+            if "capabilities" in data and isinstance(data["capabilities"], dict):
+                caps = data["capabilities"]
+                cur = dict(info.get("capabilities", {}))
+                if "wake_mode" in caps:
+                    cur["wake_mode"] = name(caps["wake_mode"])
+                if "can_create_room" in caps:
+                    cur["can_create_room"] = caps["can_create_room"] is True
+                if "supports_latex" in caps:
+                    cur["supports_latex"] = caps["supports_latex"] is True
+                info["capabilities"] = cur
+            if "sessions" in data and isinstance(data["sessions"], dict):
+                info["sessions"] = {
+                    str(k)[:120]: str(v)[:120]
+                    for k, v in list(data["sessions"].items())[:50]
+                }
             for k in ("active_project", "active_conv_id"):
                 if k in data:
                     info[k] = name(data[k]) if data[k] else ""

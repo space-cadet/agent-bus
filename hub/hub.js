@@ -33,6 +33,7 @@
   let inspectorOpen = false;
   let lastRenderedKey = '';
   let lastRenderedCount = 0;
+  let lastRenderedFingerprint = '';
 
   // -------------------- Routing --------------------
   function parseRoute() {
@@ -528,9 +529,13 @@
       : 'No messages yet — send the first one below.';
 
     const key = `${currentProject}::${activeThread}`;
+    const fingerprint = `${key}|${msgs.map((m) => `${m.id}:${(Array.isArray(m.deliveries) ? m.deliveries : []).map((d) => `${d.agent}=${d.state}:${d.error || ''}`).join(',')}`).join('|')}`;
     const wasNearBottom = isNearBottom(feed);
     const changedConv = key !== lastRenderedKey;
     const gotNewMsg = msgs.length > lastRenderedCount;
+    if (!forceScroll && !changedConv && fingerprint === lastRenderedFingerprint) {
+      return;
+    }
 
     if (!msgs.length) {
       feed.replaceChildren(
@@ -574,8 +579,9 @@
           ? el('div', 'delivery-strip', ...deliveries.map((d) => {
               const target = d.agent || d.instance_id || '?';
               const st = d.state || 'sent';
-              const pill = el('span', `deliv-pill ${st}`, `${target}: ${st.replace('_', ' ')}`);
-              if (d.error) pill.title = d.error;
+              const label = st === 'queued_offline' ? 'queued' : st.replace('_', ' ');
+              const pill = el('span', `deliv-pill ${st}`, `${target}: ${label}`);
+              pill.title = d.error || (st === 'queued_offline' ? 'queued (waiting for an idle instance)' : st);
               return pill;
             }))
           : null;
@@ -585,6 +591,7 @@
 
     lastRenderedKey = key;
     lastRenderedCount = msgs.length;
+    lastRenderedFingerprint = fingerprint;
 
     if (forceScroll || changedConv || (gotNewMsg && wasNearBottom)) {
       requestAnimationFrame(() => { feed.scrollTop = feed.scrollHeight; });

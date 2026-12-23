@@ -8,6 +8,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -20,6 +22,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -35,6 +38,17 @@ class ProjectActivity : Activity() {
     private var board: ProjectBoard? = null
     private var pageReady = false
     private var pendingScroll = true
+    private var pendingScrollAuto = false
+    private var lastRenderFingerprint = ""
+    private var loadInFlight = false
+    private val pollHandler = Handler(Looper.getMainLooper())
+    private val pollIntervalMs = 4000L
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            loadBoard(scrollBottom = false, silent = true, autoScroll = true)
+            pollHandler.postDelayed(this, pollIntervalMs)
+        }
+    }
 
     private lateinit var titleText: TextView
     private lateinit var subText: TextView
@@ -45,10 +59,12 @@ class ProjectActivity : Activity() {
     private lateinit var mentionScroll: HorizontalScrollView
     private lateinit var mentionRow: LinearLayout
     private lateinit var toSpinner: Spinner
+    private lateinit var kindSpinner: Spinner
     private lateinit var input: EditText
     private lateinit var sendBtn: TextView
 
     private var recipients: List<String> = listOf("all")
+    private val messageKinds = listOf("instruction", "question", "note", "proposal", "status")
     private var replySubject = ""
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -83,11 +99,13 @@ class ProjectActivity : Activity() {
         titleCol.addView(subText)
 
         locksBtn = Ui.button(this, "Locks") { showLocksDialog() }
+        val policyBtn = Ui.iconButton(this, "⚙") { showPolicyDialog() }
         val refreshBtn = Ui.iconButton(this, "⟳") { loadBoard(scrollBottom = false) }
 
         bar.addView(backBtn)
         bar.addView(titleCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         bar.addView(locksBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = Ui.dp(this@ProjectActivity, 6) })
+        bar.addView(policyBtn)
         bar.addView(refreshBtn)
         root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(View(this).apply { setBackgroundColor(getColor(R.color.app_border)) }, LinearLayout.LayoutParams(MATCH_PARENT, Ui.dp(this, 1)))
@@ -197,6 +215,10 @@ class ProjectActivity : Activity() {
         toSpinner = Spinner(this)
         syncRecipientSpinner("all")
         metaRow.addView(toSpinner, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(this@ProjectActivity, 6) })
+        kindSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@ProjectActivity, android.R.layout.simple_spinner_dropdown_item, messageKinds)
+        }
+        metaRow.addView(kindSpinner, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = Ui.dp(this@ProjectActivity, 4) })
         val atBtn = Ui.button(this, "@") {
             val pos = input.selectionStart.coerceAtLeast(0)
             input.text.insert(pos, "@")
@@ -231,6 +253,25 @@ class ProjectActivity : Activity() {
         loadBoard(scrollBottom = true)
     }
 
+    override fun onResume() {
+        super.onResume()
+        pollHandler.removeCallbacks(pollRunnable)
+        pollHandler.postDelayed(pollRunnable, pollIntervalMs)
+        if (board != null) {
+            loadBoard(scrollBottom = false, silent = true, autoScroll = true)
+        }
+    }
+
+    override fun onPause() {
+        pollHandler.removeCallbacks(pollRunnable)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        pollHandler.removeCallbacks(pollRunnable)
+        super.onDestroy()
+    }
+
     private inner class Bridge {
         @JavascriptInterface
         fun onReply(id: Int, from: String, subject: String) {
@@ -241,6 +282,22 @@ class ProjectActivity : Activity() {
                 val idx = recipients.indexOf(from.lowercase())
                 if (idx >= 0) toSpinner.setSelection(idx)
                 input.requestFocus()
+            }
+        }
+
+        @JavascriptInterface
+        fun onDeliveryTap(agent: String, state: String, error: String) {
+            runOnUiThread {
+                val label = if (state == "queued_offline") "queued (waiting for an idle instance)" else state.replace('_', ' ')
+                if (error.isNotBlank()) {
+                    AlertDialog.Builder(this@ProjectActivity)
+                        .setTitle("$agent · $label")
+                        .setMessage(error)
+                        .setPositiveButton("OK", null)
+                        .show()
+                } else {
+                    Toast.makeText(this@ProjectActivity, "$agent: $label", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -292,31 +349,55 @@ class ProjectActivity : Activity() {
         mentionScroll.visibility = View.VISIBLE
     }
 
-    private fun loadBoard(scrollBottom: Boolean) {
-        pendingScroll = scrollBottom
+    private fun loadBoard(scrollBottom: Boolean, silent: Boolean = false, autoScroll: Boolean = false) {
+        if (loadInFlight && silent) return
+        loadInFlight = true
+        if (!silent) {
+            pendingScroll = scrollBottom
+            pendingScrollAuto = autoScroll
+        }
         Thread {
             val res = AgentBusClient.fetchBoard(applicationContext, project)
             runOnUiThread {
+                loadInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 res.onSuccess { b ->
                     board = b
                     if (activeThread.isBlank()) activeThread = b.threads.firstOrNull() ?: "general"
                     locksBtn.text = if (b.locks.isEmpty()) "Locks" else "Locks (${b.locks.size})"
                     syncRecipientSpinner(toSpinner.selectedItem as? String ?: "all")
-                    renderMessages(pendingScroll)
+                    val useAuto = if (silent) autoScroll else pendingScrollAuto
+                    val force = if (silent) scrollBottom else pendingScroll
+                    renderMessages(scrollBottom = force, autoScroll = useAuto)
                 }.onFailure {
-                    Toast.makeText(this, "Load failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    if (!silent) {
+                        Toast.makeText(this, "Load failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }.start()
     }
 
-    private fun renderMessages(scrollBottom: Boolean) {
+    private fun renderMessages(scrollBottom: Boolean, autoScroll: Boolean = false) {
         val b = board ?: return
         val threadMsgs = b.messages.filter { it.threadId == activeThread }.sortedBy { it.id }
         titleText.text = activeThread.ifBlank { project }
         val threadsHint = if (b.threads.size > 1) " · ▾ ${b.threads.size} chats" else ""
         subText.text = "$project · ${threadMsgs.size} msg${if (threadMsgs.size == 1) "" else "s"}$threadsHint"
         if (!pageReady) return
+
+        val fingerprint = buildString {
+            append(activeThread).append('|')
+            for (m in threadMsgs) {
+                append(m.id).append(':')
+                for (d in m.deliveries) {
+                    append(d.agent).append('=').append(d.state).append(';').append(d.error).append(',')
+                }
+                append('|')
+            }
+        }
+        if (fingerprint == lastRenderFingerprint && !scrollBottom) return
+        lastRenderFingerprint = fingerprint
 
         val arr = JSONArray()
         for (m in threadMsgs) {
@@ -328,6 +409,9 @@ class ProjectActivity : Activity() {
                 put("subject", m.subject)
                 put("body", m.body)
                 put("createdAt", m.createdAt)
+                if (m.refs.isNotEmpty()) {
+                    put("refs", JSONArray(m.refs))
+                }
                 if (m.deliveries.isNotEmpty()) {
                     put("deliveries", JSONArray().apply {
                         for (d in m.deliveries) {
@@ -335,13 +419,19 @@ class ProjectActivity : Activity() {
                                 put("agent", d.agent)
                                 put("instance_id", d.instanceId)
                                 put("state", d.state)
+                                if (d.error.isNotBlank()) put("error", d.error)
                             })
                         }
                     })
                 }
             })
         }
-        val js = "window.renderMessages(${arr}, $scrollBottom);"
+        val mode = when {
+            scrollBottom -> "true"
+            autoScroll -> "'auto'"
+            else -> "false"
+        }
+        val js = "window.renderMessages(${arr}, $mode);"
         webView.evaluateJavascript(js, null)
     }
 
@@ -351,10 +441,11 @@ class ProjectActivity : Activity() {
         val autoSubj = body.lineSequence().firstOrNull()?.replace(Regex("[$\\\\`]"), "")?.take(72).orEmpty().ifBlank { "Message" }
         val subj = replySubject.ifBlank { autoSubj }
         val to = (toSpinner.selectedItem as? String)?.ifBlank { "all" } ?: "all"
+        val kind = (kindSpinner.selectedItem as? String)?.ifBlank { "instruction" } ?: "instruction"
         val tid = activeThread.ifBlank { "general" }
         sendBtn.isEnabled = false
         Thread {
-            val res = AgentBusClient.postMessage(applicationContext, project, to, tid, "instruction", subj, body)
+            val res = AgentBusClient.postMessage(applicationContext, project, to, tid, kind, subj, body)
             runOnUiThread {
                 sendBtn.isEnabled = true
                 res.onSuccess {
@@ -378,6 +469,56 @@ class ProjectActivity : Activity() {
                 activeThread = items[which]
                 clearReply()
                 renderMessages(scrollBottom = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showPolicyDialog() {
+        val tid = activeThread.ifBlank { "general" }
+        val existing = board?.threadPolicies?.get(tid) ?: board?.defaultPolicy ?: ThreadPolicy()
+        val modes = listOf("auto", "ask", "manual")
+        val modeLabels = listOf("auto (reply freely)", "ask (confirm first)", "manual (human only)")
+        val modeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@ProjectActivity, android.R.layout.simple_spinner_dropdown_item, modeLabels)
+            setSelection(modes.indexOf(existing.autonomy).coerceAtLeast(0))
+        }
+        val hopsInput = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(existing.maxA2aHops.toString())
+        }
+        val bcastCheck = CheckBox(this).apply {
+            text = "Enable human broadcasts"
+            isChecked = existing.humanBroadcast
+        }
+        val pad = Ui.dp(this, 16)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(Ui.text(context, "Autonomy mode", 12f, R.color.app_dim))
+            addView(modeSpinner)
+            addView(Ui.text(context, "Max consecutive A2A hops", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 0) })
+            addView(hopsInput)
+            addView(bcastCheck)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Room policy ($tid)")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val autonomy = modes.getOrElse(modeSpinner.selectedItemPosition) { "auto" }
+                val hops = hopsInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 50) ?: 6
+                val bcast = bcastCheck.isChecked
+                Thread {
+                    val res = AgentBusClient.updateThreadPolicy(applicationContext, project, tid, autonomy, hops, bcast)
+                    runOnUiThread {
+                        res.onSuccess {
+                            Toast.makeText(this, "Policy saved", Toast.LENGTH_SHORT).show()
+                            loadBoard(scrollBottom = false, silent = true)
+                        }.onFailure {
+                            Toast.makeText(this, "Save failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
             }
             .setNegativeButton("Cancel", null)
             .show()

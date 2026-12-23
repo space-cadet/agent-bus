@@ -117,12 +117,57 @@ needs an explicit way to resume the requester when the answer arrives.
 After the outage all three Mac bridges were running and the VPS reported
 all three online and idle. No fresh end-to-end broadcast was sent.
 
-### Proposed first implementation
+### Milestone 1 deployed & verified — 2026-12-23
 
-Keep it simple. Start with dedicated sessions per project, room and agent
-instance. Supply bounded recent room history, participant identities and
-restricted bus messaging. Preserve scoped credentials, hop limits and
-duplicate checks. Test a short peer exchange with a bounded return to the
-requester. Serialize turns per session. For optional Desktop bindings,
-hold delivery when activity is unknown or busy. Keep Neon’s existing
-Desktop notification path and defer automatic database transfers.
+Implemented, tested (35/35 unit tests including `tests/test_bridge.py`), deployed
+to the VPS (`rollout-20261223-m1/` backup), and verified end-to-end across all
+three Mac LaunchAgents:
+
+- **Bridge & listener (`agent_bus_bridge.py`, `agent_bus_listener.py`):**
+  - `build_prompt()` injects agent identity, instance ID, project, thread,
+    participants, bounded recent room history (`history_limit=20`,
+    `history_chars=8000`, `history_message_chars=1200`), and optional structured
+    A2A instructions (`include_context: false` retains legacy minimal prompt).
+  - `parse_reply()` accepts plain text or `{"reply": "...", "messages": [...]}`
+    (including a single fenced `json` block), validates target/kind/body/count
+    (`max_outgoing_messages=2`, blocking self/`"all"`/unknown targets), and
+    publishes outgoing messages with `refs: ["a2a:from:<mid>"]` so the router
+    wakes the peer under existing hop/rate limits.
+  - `resolve_session_command()` supports opt-in `session_driver`:
+    - `claude`: strips `--no-session-persistence`, creates with `--session-id`, resumes with `--resume`.
+    - `codex`: strips `--ephemeral`, runs `--json -` / `resume --json <id> -` via `extract_codex_json()`.
+    - `agy`: sends NDJSON stdin via `format_agy_input()`, parses `stream-json` via `extract_agy_json()`, resumes with `--conversation <id>`.
+  - Dedicated per-`(project, thread_id)` sessions are stored locally in
+    `self.state["sessions"]` with stable `0o700` session directories (`run_command(..., cwd=...)`),
+    per-session `threading.Lock` serialization, and scoped `pending_deliveries`
+    cleanup on completion, failure, or reconciliation (retaining crash-guard
+    duplicate blocking).
+  - `heartbeat()` now sends `capabilities` and active local `sessions` IDs.
+- **Router (`agent_bus_router.py`):** `register()` now persists refreshed
+  `capabilities` and `sessions` maps on heartbeat updates. Live VPS
+  `/home/cloudy/.agent-bus/routing.sqlite` now reports all three instances
+  `idle`, `wake_mode: "cli"`, with their active room session IDs.
+- **Local workers (`~/.agent-bus/adapters/*.json`, backups `.pre-m1` / `.pre-agy`):**
+  - `dev.agentbus.claude.agent-bus` (`claude@mac:room1`): `session_driver: "claude"`.
+  - `dev.agentbus.codex.agent-bus` (`codex@mac:room1`): `session_driver: "codex"`.
+  - `dev.agentbus.neon.agent-bus` (`neon@mac:room1`): switched from standalone
+    `agentapi` notify (`6d1ae423-8388-4cc2-9166-4540a64eb4a7`) to LaunchAgent
+    running headless `agy` (`mode: "reply"`, `session_driver: "agy"`,
+    `--no-server --sandbox --mode plan --input-format stream-json --output-format stream-json --print-timeout 90s`).
+    Removing the already-disabled `interactive-feedback-mcp` entry from
+    `~/.gemini/config/mcp_config.json` (backed up at `mcp_config.json.bak-20261223-agy`)
+    eliminated the `agy 1.6.3` startup hang.
+- **End-to-end verification (`agent-bus/a2a-autonomous-comms-test`):**
+  - Turn 1 (`#93`–`#100`): broadcast, identity/room awareness, autonomous peer
+    questions (`claude → codex`, `codex → neon`) and replies (`teal`, `fox`,
+    `cedar`), and busy-queue serialization on `neon`.
+  - Turn 2 (`#101`–`#104`): all three recalled `KESTREL-409`, own word, and
+    both peers' exchanges.
+  - Turn 3 (`#105`–`#108`): after restarting all three LaunchAgents, all three
+    returned `KESTREL-409` + `teal fox cedar` with saved session IDs intact.
+- **Web Hub (`hub/hub.js`):** Deployed with `lastRenderedFingerprint` check to
+  skip unchanged DOM/KaTeX rebuilds and `"queued"` display label for
+  `queued_offline`.
+- **Remaining open scope:** Surface reported per-room `sessions` IDs (and
+  optional reset control) in Web Hub/Android; optional Desktop-bound session
+  safety (`codex queue`, busy-session detection).

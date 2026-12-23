@@ -2,6 +2,22 @@
 
 # Edit History
 
+- **2026-12-23 20:44:09 GMT+5:30** (evening) [T9]: Implemented and deployed T9 Milestone 1: persistent per-room CLI sessions (claude/codex/agy), bounded room history and structured A2A replies (agent_bus_bridge.py, agent_bus_listener.py, tests/test_bridge.py — 35/35 passing), heartbeat capabilities/sessions reporting (agent_bus_router.py), neon LaunchAgent cutover to headless agy (removed disabled interactive-feedback-mcp entry from shared mcp_config.json with backup), Android polling/dedup/refs/error-dialog/kind/timestamps/policy UI installed on CPH2661 (192.168.0.9:37157), and VPS deploy of router + hub.js (rollout-20261223-m1/). Verified E2E on agent-bus/a2a-autonomous-comms-test (KESTREL-409, teal fox cedar) across Turns 1–3 including restarts.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_listener.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ChatHtml.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `hub/hub.js`
+  - Modified: `memory-bank/activeContext.md`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/vps-instance-routing.md`
+  - Modified: `memory-bank/techContext.md`
+  - Created: `tests/test_bridge.py`
 - **2026-12-23 19:13:21 GMT+5:30** (evening) [T9]: Verified three manual Desktop–CLI round trips, Claude idle recall and concurrent branching. Installed agy locally. All three bridges reported online after outage. No worker code or deployment changes.
   - Modified: `memory-bank/implementation-details/vps-instance-routing.md`
   - Modified: `memory-bank/implementation-details/claude-persistent-bridge.md`

@@ -228,6 +228,31 @@ object AgentBusClient {
         }
     }
 
+    fun updateThreadPolicy(
+        ctx: Context,
+        project: String,
+        threadId: String,
+        autonomy: String,
+        maxA2aHops: Int,
+        humanBroadcast: Boolean,
+    ): Result<Unit> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        val slug = URLEncoder.encode(project, "UTF-8")
+        val tid = URLEncoder.encode(threadId, "UTF-8")
+        val body = JSONObject()
+            .put("autonomy", autonomy)
+            .put("max_a2a_hops", maxA2aHops.coerceIn(1, 50))
+            .put("human_broadcast", humanBroadcast)
+        return try {
+            val (status, text) = request("PATCH", "$server/api/projects/$slug/threads/$tid/policy", body.toString(), token)
+            if (status !in 200..299) Result.failure(IOException("HTTP $status: ${text.take(100)}")) else Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun forceUnlock(ctx: Context, project: String, resource: String): Result<Unit> {
         val st = state(ctx)
         val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))

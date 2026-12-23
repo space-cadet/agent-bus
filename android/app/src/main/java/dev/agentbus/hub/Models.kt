@@ -106,6 +106,7 @@ data class BusMessage(
     val subject: String,
     val body: String,
     val createdAt: String,
+    val refs: List<String> = emptyList(),
     val deliveries: List<MessageDelivery> = emptyList(),
 )
 
@@ -116,9 +117,17 @@ data class BusLock(
     val expiresInMin: Double,
 )
 
+data class ThreadPolicy(
+    val autonomy: String = "auto",
+    val maxA2aHops: Int = 6,
+    val humanBroadcast: Boolean = true,
+)
+
 data class ProjectBoard(
     val project: String,
     val threads: List<String>,
     val messages: List<BusMessage>,
     val locks: List<BusLock>,
+    val defaultPolicy: ThreadPolicy = ThreadPolicy(),
+    val threadPolicies: Map<String, ThreadPolicy> = emptyMap(),
 )

@@ -1,5 +1,6 @@
 """External Agent Bus listener. One process owns one agent in one room."""
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -28,11 +29,17 @@ def save(path, state):
     os.replace(f.name, path)
 
 
-def run_command(argv, prompt, timeout):
+def run_command(argv, prompt, timeout, cwd=None):
     # Never put message text in a command line. A target may be a CLI or a GUI integration.
     env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_BUS_")}
-    with tempfile.TemporaryDirectory() as cwd:
-        p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+    if cwd is not None:
+        cwd_path = Path(cwd)
+        cwd_path.mkdir(parents=True, mode=0o700, exist_ok=True)
+        workdir_ctx = contextlib.nullcontext(str(cwd_path))
+    else:
+        workdir_ctx = tempfile.TemporaryDirectory()
+    with workdir_ctx as workdir:
+        p = subprocess.Popen(argv, cwd=workdir, env=env, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, start_new_session=True)
         try:

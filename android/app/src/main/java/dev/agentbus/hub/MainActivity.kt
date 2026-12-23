@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -41,6 +43,16 @@ class MainActivity : Activity() {
     private var activeTab = "chats"
     private var lastSnapshot: OverviewSnapshot? = null
     private var chatEntries: List<ChatEntry> = emptyList()
+    private var didInitialSync = false
+    private var syncInFlight = false
+    private val pollHandler = Handler(Looper.getMainLooper())
+    private val pollIntervalMs = 8000L
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (AgentBusClient.isPaired(this@MainActivity)) syncAndRender(silent = true)
+            pollHandler.postDelayed(this, pollIntervalMs)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,6 +141,21 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         render(BusCache.load(this))
+        pollHandler.removeCallbacks(pollRunnable)
+        pollHandler.postDelayed(pollRunnable, pollIntervalMs)
+        if (AgentBusClient.isPaired(this)) {
+            if (didInitialSync) syncAndRender(silent = true) else didInitialSync = true
+        }
+    }
+
+    override fun onPause() {
+        pollHandler.removeCallbacks(pollRunnable)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        pollHandler.removeCallbacks(pollRunnable)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -141,17 +168,21 @@ class MainActivity : Activity() {
         if (Pairing.handleLink(this, link) { syncAndRender() }) setIntent(Intent(this, MainActivity::class.java))
     }
 
-    private fun syncAndRender() {
+    private fun syncAndRender(silent: Boolean = false) {
         if (!AgentBusClient.isPaired(this)) {
             render(null)
             return
         }
-        statusLine.text = "Syncing…"
+        if (syncInFlight && silent) return
+        syncInFlight = true
+        if (!silent) statusLine.text = "Syncing…"
         Thread {
             val res = AgentBusClient.fetchOverview(applicationContext)
             val snap = res.getOrNull()
             val chats = if (snap != null) loadAllChats(snap) else emptyList()
             runOnUiThread {
+                syncInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (snap != null) {
                     chatEntries = chats
                     Alerts.checkAndNotify(applicationContext, snap)
@@ -301,7 +332,9 @@ class MainActivity : Activity() {
                 }
                 add(topRow)
                 add(Ui.text(context, "${c.latestFrom}: ${c.latestPreview}", 12.5f, R.color.app_dim, maxLines = 1), top = 5)
-                add(Ui.text(context, "${c.count} msg${if (c.count == 1) "" else "s"}", 11f, R.color.app_dim), top = 4)
+                val ts = fmtRelativeIso(c.latestAt)
+                val foot = if (ts.isNotBlank()) "${c.count} msg${if (c.count == 1) "" else "s"} · $ts" else "${c.count} msg${if (c.count == 1) "" else "s"}"
+                add(Ui.text(context, foot, 11f, R.color.app_dim), top = 4)
                 setOnClickListener { openChat(c.project, c.threadId) }
             }
             listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
@@ -348,7 +381,14 @@ class MainActivity : Activity() {
                 val links = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     addView(Ui.link(context, "Control") { showControlDialog(s) })
-                    addView(Ui.link(context, "Open chat ›", R.color.app_dim) { openChat(s.project, s.task) })
+                    addView(Ui.link(context, "Open chat ›", R.color.app_dim) {
+                        val known = chatEntries.any { it.project == s.project && it.threadId == s.task }
+                        val target = when {
+                            known -> s.task
+                            else -> chatEntries.firstOrNull { it.project == s.project }?.threadId.orEmpty()
+                        }
+                        openChat(s.project, target)
+                    })
                 }
                 add(links, top = 8)
                 setOnClickListener { showControlDialog(s) }
@@ -391,6 +431,16 @@ class MainActivity : Activity() {
                 setOnClickListener { openChat(p.slug, p.latestThread) }
             }
             listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
+        }
+    }
+
+    private fun fmtRelativeIso(iso: String): String {
+        if (iso.isBlank()) return ""
+        return try {
+            val ms = java.time.Instant.parse(iso).toEpochMilli()
+            Ui.ago((System.currentTimeMillis() - ms).coerceAtLeast(0L))
+        } catch (_: Throwable) {
+            iso.take(16).replace('T', ' ')
         }
     }
 

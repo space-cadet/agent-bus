@@ -215,6 +215,15 @@ object BusCache {
                             }
                         }
                     }
+                    val refsArr = o.optJSONArray("refs")
+                    val refs = buildList {
+                        if (refsArr != null) {
+                            for (j in 0 until refsArr.length()) {
+                                val r = refsArr.optString(j)
+                                if (r.isNotBlank()) add(r)
+                            }
+                        }
+                    }
                     add(
                         BusMessage(
                             id = o.optInt("id"),
@@ -225,6 +234,7 @@ object BusCache {
                             subject = o.optString("subject"),
                             body = o.optString("body"),
                             createdAt = o.optString("created_at"),
+                            refs = refs,
                             deliveries = deliveries,
                         )
                     )
@@ -247,6 +257,32 @@ object BusCache {
                 }
             }
         }
-        return ProjectBoard(root.optString("project"), threads, messages, locks)
+        val defPolObj = root.optJSONObject("policy")
+        val defaultPolicy = if (defPolObj != null) {
+            ThreadPolicy(
+                autonomy = defPolObj.optString("autonomy", "auto"),
+                maxA2aHops = defPolObj.optInt("max_a2a_hops", 6),
+                humanBroadcast = defPolObj.optBoolean("human_broadcast", true),
+            )
+        } else ThreadPolicy()
+        val polsObj = root.optJSONObject("thread_policies")
+        val threadPolicies = buildMap {
+            if (polsObj != null) {
+                val keys = polsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val p = polsObj.optJSONObject(k) ?: continue
+                    put(
+                        k,
+                        ThreadPolicy(
+                            autonomy = p.optString("autonomy", "auto"),
+                            maxA2aHops = p.optInt("max_a2a_hops", 6),
+                            humanBroadcast = p.optBoolean("human_broadcast", true),
+                        ),
+                    )
+                }
+            }
+        }
+        return ProjectBoard(root.optString("project"), threads, messages, locks, defaultPolicy, threadPolicies)
     }
 }
