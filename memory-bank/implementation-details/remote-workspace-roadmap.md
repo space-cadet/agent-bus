@@ -1,6 +1,6 @@
 # Remote Workspace Architecture & Roadmap
 
-*Updated: 2026-12-25 15:25:00 IST*
+*Updated: 2026-12-25 17:38:00 IST*
 
 Multi-phase architectural plan for evolving Agent Hub into a self-service remote workspace for managing projects, conversations, and teams of agents on top of Agent Bus (`T9`, incorporating `T5`–`T8`).
 
@@ -37,7 +37,7 @@ Control stays remote while filesystem enforcement stays local:
 | Project discovery (`~/code/`, research directories, etc.) | Mac (`agent_bus_host.py`) |
 | Local `slug -> path` registry (`~/.agent-bus/workspaces.json`) | Mac (`agent_bus_host.py`) |
 | Workspace availability (handles disconnected external drives without pruning) | Mac (`agent_bus_host.py`) |
-| Maximum permitted access (host ceiling: `read_only` in Release 1; never outside scan roots) | Mac (`agent_bus_host.py`) |
+| Maximum permitted access (host ceiling: locally configurable up to `read_write` via `agent_bus_host.py set-ceiling`, while newly registered projects default to `read_only`; never outside scan roots) | Mac (`agent_bus_host.py`) |
 | Project registration & catalog state | VPS |
 | Project default team & chat membership policies | VPS |
 | Per-agent workspace authorization | VPS |
@@ -71,9 +71,9 @@ Each major area is tracked as its own standalone task (with 2–4 feature-based 
 | Phase | Scope | Task | Feature Doc | Status |
 |---|---|---|---|---|
 | **0** | Client strategy — `super-chat` remains independent | `T9` | This doc | Decided |
-| **1** | Fix Neon headless `agy` read-only workspace failure & surface meaningful adapter errors; verify 3/3 Memory Bank reads | `T9` | [vps-instance-routing.md](vps-instance-routing.md) | Next |
-| **2–3** | Mac host service (`agent_bus_host.py`), shared registry, session auto-invalidation, VPS catalog/4-state authorization, default teams, explicit `inherit`/`custom`/`all` membership, team propagation, and room display titles (`T10a`–`T10d`) | `T10` | [host-workspace-and-teams.md](host-workspace-and-teams.md) | Planned |
-| **4–5** | Web Hub project browser & team/participant controls, Agent Bus Android app parity, and Release 1 E2E verification (`T11a`–`T11d`) | `T11` | [host-workspace-and-teams.md](host-workspace-and-teams.md) | Planned |
+| **1** | Fix Neon headless `agy` read-only workspace failure & surface meaningful adapter errors; verify 3/3 Memory Bank reads | `T9` | [vps-instance-routing.md](vps-instance-routing.md) | Complete (`23a418e`) |
+| **2–3** | Mac host service (`agent_bus_host.py`), shared registry, session auto-invalidation, VPS catalog/4-state authorization, default teams, explicit `inherit`/`custom`/`all` membership, team propagation, and room display titles (`T10a`–`T10d`) | `T10` | [host-workspace-and-teams.md](host-workspace-and-teams.md) | Complete (`8476465`) |
+| **4–5** | Web Hub project browser, Project Workspace, `Agents` tab, Markdown/KaTeX, 3-way `Chat`/`Read`/`Write` folder permissions, Android parity, and Release 1 E2E verification (`T11a`–`T11d`) | `T11` | [host-workspace-and-teams.md](host-workspace-and-teams.md) | In progress (pending Android render fix & `T11d`) |
 | **6** | Global `chat_id` evaluation, standalone chats, lifecycle (rename/pin/archive/delete/move), Unified Inbox/search, and epoch-based per-agent context reset (`T6a`–`T6d`) | `T6` | [chat-identity-and-lifecycle.md](chat-identity-and-lifecycle.md) | Planned |
 | **7** | Authenticated attachments, curated shared project material, Emmy multi-room allowlist (global 31-min cooldown), and mediated cloud read tools (`T5a`–`T5d`) | `T5` | [remote-execution-and-cloud-agents.md](remote-execution-and-cloud-agents.md) | Planned |
 | **8** | Four-tier permissions, OS-enforced compute isolation, operation approvals, single-writer editing, new host project creation, and Process Monitor integration (`T8a`–`T8d`) | `T8` | [remote-execution-and-cloud-agents.md](remote-execution-and-cloud-agents.md) | Planned |

@@ -12,19 +12,24 @@
     return node;
   };
 
-  const VALID_VIEWS = new Set(['chat', 'sessions', 'locks', 'log']);
-  const MATH_RE = /(`[^`\n]+`)|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d))|(\\\$)/g;
+  const VALID_VIEWS = new Set(['chat', 'projects', 'agents', 'locks', 'log']);
+  const INLINE_RE = /(`[^`\n]+`)|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d))|(\\\$)|(\[([^\]\n]+)\]\(((?:https?:\/\/|file:\/\/|\.\.?\/|(?:\/[A-Za-z0-9._~-]+){2,})[^\s)]*)\))|(\*\*([^*\n]+?)\*\*)|(~~([^~\n]+?)~~)|(\*(?!\s)([^*\n]+?)(?<!\s)\*)/g;
 
   let overview = null;
+  let catalogCache = null;
   let boards = new Map(); // slug -> board JSON
   let activeView = 'chat';
   let currentProject = '';
   let activeThread = '';
+  let selectedProjectDetail = '';
   let replyTarget = null;
   let currentEvents = [];
   let logProject = '';
   let activePairUrl = '';
   let controlTarget = null;
+  let addProjectMode = 'workspace';
+  let selectedDiscovered = null;
+  let editingProject = null;
   let pollTimer = null;
   let sse = null;
   let mentionState = null;
@@ -40,7 +45,7 @@
     const raw = (location.hash || '').replace(/^#/, '');
     if (!raw) return { view: 'chat', project: '', thread: '' };
     const [tabPart, queryPart] = raw.split('?');
-    const mapped = tabPart === 'threads' ? 'chat' : tabPart;
+    const mapped = tabPart === 'threads' ? 'chat' : tabPart === 'sessions' ? 'agents' : tabPart;
     const view = VALID_VIEWS.has(mapped) ? mapped : 'chat';
     const qs = new URLSearchParams(queryPart || '');
     return {
@@ -55,6 +60,8 @@
     if (activeView === 'chat') {
       if (currentProject) qs.set('project', currentProject);
       if (activeThread) qs.set('thread', activeThread);
+    } else if (activeView === 'projects' && selectedProjectDetail) {
+      qs.set('project', selectedProjectDetail);
     } else if (activeView === 'log' && logProject) {
       qs.set('project', logProject);
     }
@@ -129,12 +136,12 @@
     return node;
   }
 
-  function appendRichText(parent, text) {
+  function appendInlineRich(parent, text) {
     const src = String(text || '');
-    MATH_RE.lastIndex = 0;
+    const re = new RegExp(INLINE_RE.source, 'g');
     let lastIdx = 0;
     let match;
-    while ((match = MATH_RE.exec(src)) !== null) {
+    while ((match = re.exec(src)) !== null) {
       if (match.index > lastIdx) appendMentions(parent, src.slice(lastIdx, match.index));
       if (match[1]) parent.append(el('code', 'msg-code', match[1].slice(1, -1)));
       else if (match[2]) parent.append(renderMathNode(match[2].slice(2, -2).trim(), true));
@@ -142,9 +149,229 @@
       else if (match[4]) parent.append(renderMathNode(match[4].slice(2, -2).trim(), false));
       else if (match[5]) parent.append(renderMathNode(match[5].slice(1, -1).trim(), false));
       else if (match[6]) parent.append(document.createTextNode('$'));
+      else if (match[7]) {
+        const label = match[8];
+        const url = match[9];
+        if (/^https?:\/\//i.test(url)) {
+          const a = el('a', 'md-link');
+          appendInlineRich(a, label);
+          a.href = url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          parent.append(a);
+        } else {
+          const clean = label.startsWith('`') && label.endsWith('`') && label.length > 2 ? label.slice(1, -1) : label;
+          const chip = el('code', 'msg-code md-file', clean);
+          chip.title = url.replace(/^file:\/\//i, '');
+          parent.append(chip);
+        }
+      } else if (match[10]) {
+        const s = el('strong', '');
+        appendInlineRich(s, match[11]);
+        parent.append(s);
+      } else if (match[12]) {
+        const d = el('del', '');
+        appendInlineRich(d, match[13]);
+        parent.append(d);
+      } else if (match[14]) {
+        const em = el('em', '');
+        appendInlineRich(em, match[15]);
+        parent.append(em);
+      }
       lastIdx = match.index + match[0].length;
     }
     if (lastIdx < src.length) appendMentions(parent, src.slice(lastIdx));
+  }
+
+  function splitTableRow(line) {
+    return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+  }
+
+  function appendMarkdown(parent, text) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    let i = 0;
+    const isBlockStart = (ln) =>
+      /^```/.test(ln.trim()) ||
+      /^\$\$/.test(ln.trim()) ||
+      /^\\\[/.test(ln.trim()) ||
+      /^#{1,6}\s+/.test(ln) ||
+      /^>\s?/.test(ln) ||
+      /^\s*[-*+]\s+/.test(ln) ||
+      /^\s*\d+\.\s+/.test(ln) ||
+      /^\s*([-*_])\1{2,}\s*$/.test(ln);
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+
+      if (/^```/.test(line.trim())) {
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i].trim())) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        parent.append(el('pre', 'md-pre', el('code', '', codeLines.join('\n'))));
+        continue;
+      }
+
+      const trimmed = line.trim();
+      if (trimmed.startsWith('$$')) {
+        const rest = trimmed.slice(2);
+        const endIdx = rest.indexOf('$$');
+        if (endIdx >= 0) {
+          parent.append(renderMathNode(rest.slice(0, endIdx).trim(), true));
+          const tail = rest.slice(endIdx + 2).trim();
+          if (tail) {
+            const p = el('p', 'md-p');
+            appendInlineRich(p, tail);
+            parent.append(p);
+          }
+          i++;
+          continue;
+        }
+        const buf = [rest];
+        i++;
+        while (i < lines.length) {
+          const idx = lines[i].indexOf('$$');
+          if (idx >= 0) {
+            buf.push(lines[i].slice(0, idx));
+            i++;
+            break;
+          }
+          buf.push(lines[i]);
+          i++;
+        }
+        parent.append(renderMathNode(buf.join('\n').trim(), true));
+        continue;
+      }
+      if (trimmed.startsWith('\\[')) {
+        const rest = trimmed.slice(2);
+        const endIdx = rest.indexOf('\\]');
+        if (endIdx >= 0) {
+          parent.append(renderMathNode(rest.slice(0, endIdx).trim(), true));
+          const tail = rest.slice(endIdx + 2).trim();
+          if (tail) {
+            const p = el('p', 'md-p');
+            appendInlineRich(p, tail);
+            parent.append(p);
+          }
+          i++;
+          continue;
+        }
+        const buf = [rest];
+        i++;
+        while (i < lines.length) {
+          const idx = lines[i].indexOf('\\]');
+          if (idx >= 0) {
+            buf.push(lines[i].slice(0, idx));
+            i++;
+            break;
+          }
+          buf.push(lines[i]);
+          i++;
+        }
+        parent.append(renderMathNode(buf.join('\n').trim(), true));
+        continue;
+      }
+
+      if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+        parent.append(el('hr', 'md-hr'));
+        i++;
+        continue;
+      }
+
+      const hm = line.match(/^(#{1,6})\s+(.*)$/);
+      if (hm) {
+        const h = el(`h${Math.min(4, hm[1].length)}`, 'md-h');
+        appendInlineRich(h, hm[2]);
+        parent.append(h);
+        i++;
+        continue;
+      }
+
+      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const headers = splitTableRow(line);
+        i += 2;
+        const tbody = el('tbody', '');
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          const tr = el('tr', '');
+          for (const cell of splitTableRow(lines[i])) {
+            const td = el('td', '');
+            appendInlineRich(td, cell);
+            tr.append(td);
+          }
+          tbody.append(tr);
+          i++;
+        }
+        const thead = el('thead', '', el('tr', '', ...headers.map((h) => {
+          const th = el('th', '');
+          appendInlineRich(th, h);
+          return th;
+        })));
+        parent.append(el('div', 'md-table-wrap', el('table', 'md-table', thead, tbody)));
+        continue;
+      }
+
+      if (/^>\s?/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^>\s?/, ''));
+          i++;
+        }
+        const bq = el('blockquote', 'md-quote');
+        appendMarkdown(bq, qLines.join('\n'));
+        parent.append(bq);
+        continue;
+      }
+
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const ul = el('ul', 'md-list');
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          const li = el('li', '');
+          appendInlineRich(li, lines[i].replace(/^\s*[-*+]\s+/, ''));
+          ul.append(li);
+          i++;
+        }
+        parent.append(ul);
+        continue;
+      }
+
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const ol = el('ol', 'md-list');
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          const li = el('li', '');
+          appendInlineRich(li, lines[i].replace(/^\s*\d+\.\s+/, ''));
+          ol.append(li);
+          i++;
+        }
+        parent.append(ol);
+        continue;
+      }
+
+      const pLines = [];
+      const startI = i;
+      while (i < lines.length && lines[i].trim() && (i === startI || !isBlockStart(lines[i]))) {
+        if (i > startI && lines[i].includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) break;
+        pLines.push(lines[i]);
+        i++;
+      }
+      if (i === startI) {
+        pLines.push(lines[i]);
+        i++;
+      }
+      const p = el('p', 'md-p');
+      pLines.forEach((pl, idx) => {
+        if (idx > 0) p.append(document.createElement('br'));
+        appendInlineRich(p, pl);
+      });
+      parent.append(p);
+    }
+  }
+
+  function appendRichText(parent, text) {
+    appendMarkdown(parent, text);
   }
 
   function updateLatexPreview() {
@@ -309,21 +536,63 @@
     input.addEventListener('blur', () => setTimeout(closeMentionPopup, 120));
   }
 
+  function knownAgentsOnly() {
+    const set = new Set();
+    if (overview) {
+      for (const i of overview.instances || []) if (i.agent) set.add(String(i.agent).toLowerCase());
+      for (const a of overview.connected_agents || []) if (a.agent) set.add(String(a.agent).toLowerCase());
+      for (const p of overview.projects || []) {
+        for (const a of p.default_team || []) set.add(String(a).toLowerCase());
+        for (const a of Object.keys(p.workspace_auth || {})) set.add(String(a).toLowerCase());
+      }
+    }
+    set.delete('deepak');
+    set.delete('all');
+    if (!set.size) ['claude', 'codex', 'neon'].forEach((a) => set.add(a));
+    return [...set].sort();
+  }
+
+  function projectMetaFor(slug) {
+    const board = boards.get(slug);
+    if (board && board.project_meta) return board.project_meta;
+    const ovProj = ((overview && overview.projects) || []).find((p) => p.slug === slug);
+    return ovProj || null;
+  }
+
+  function projectDisplayTitle(slug) {
+    const m = projectMetaFor(slug);
+    return (m && m.title) || slug;
+  }
+
+  function threadDisplayTitle(project, threadId) {
+    const board = boards.get(project);
+    const pol = board && board.thread_policies && board.thread_policies[threadId];
+    return (pol && pol.title) || threadId;
+  }
+
   // -------------------- Data aggregation --------------------
   function allConversations() {
     const out = [];
     for (const [slug, board] of boards.entries()) {
+      const meta = projectMetaFor(slug);
+      if (meta && meta.archived && slug !== currentProject) continue;
       const byThread = new Map();
       for (const m of board.messages || []) {
         if (!byThread.has(m.thread_id)) byThread.set(m.thread_id, []);
         byThread.get(m.thread_id).push(m);
       }
+      for (const t of board.threads || []) {
+        if (!byThread.has(t.thread_id)) byThread.set(t.thread_id, []);
+      }
       for (const [tid, msgs] of byThread.entries()) {
         msgs.sort((a, b) => a.id - b.id);
-        const latest = msgs[msgs.length - 1];
+        const latest = msgs[msgs.length - 1] || null;
+        const pol = (board.thread_policies && board.thread_policies[tid]) || {};
         out.push({
           project: slug,
+          projectTitle: projectDisplayTitle(slug),
           thread_id: tid,
+          title: pol.title || tid,
           messages: msgs,
           count: msgs.length,
           latest,
@@ -336,7 +605,9 @@
     if (currentProject && activeThread && !out.some((c) => c.project === currentProject && c.thread_id === activeThread)) {
       out.unshift({
         project: currentProject,
+        projectTitle: projectDisplayTitle(currentProject),
         thread_id: activeThread,
+        title: threadDisplayTitle(currentProject, activeThread),
         messages: [],
         count: 0,
         latest: null,
@@ -344,7 +615,7 @@
         updatedMs: Date.now(),
       });
     }
-    out.sort((a, b) => b.updatedMs - a.updatedMs);
+    out.sort((a, b) => (b.updatedMs - a.updatedMs) || a.title.localeCompare(b.title));
     return out;
   }
 
@@ -372,17 +643,26 @@
 
   // -------------------- Views --------------------
   function switchView(name, push = true) {
-    activeView = VALID_VIEWS.has(name) ? name : 'chat';
+    const mapped = name === 'sessions' ? 'agents' : name;
+    activeView = VALID_VIEWS.has(mapped) ? mapped : 'chat';
     document.querySelectorAll('.nav-row').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === activeView);
     });
-    for (const v of ['chat', 'sessions', 'locks', 'log']) {
+    for (const v of ['chat', 'projects', 'agents', 'locks', 'log']) {
       $(`view-${v}`).hidden = v !== activeView;
     }
     $('inspector').hidden = !(inspectorOpen && activeView === 'chat');
     if (window.innerWidth <= 860) closeDrawers();
     writeRoute(push);
     if (activeView === 'log') loadLogs();
+    if (activeView === 'projects') renderProjectsView();
+    if (activeView === 'agents') renderAgentsView();
+  }
+
+  function openProjectWorkspace(slug, push = true) {
+    selectedProjectDetail = slug;
+    switchView('projects', push);
+    renderProjectsView();
   }
 
   function selectConversation(project, threadId, push = true) {
@@ -429,21 +709,26 @@
   }
 
   function syncProjectSelects() {
-    const slugs = ((overview && overview.projects) || []).map((p) => p.slug);
+    const projList = ((overview && overview.projects) || []).filter((p) => !p.archived || p.slug === currentProject);
+    const slugs = projList.map((p) => p.slug);
     if (!slugs.length) slugs.push('default');
+    const labelOf = (s) => {
+      const p = projList.find((x) => x.slug === s);
+      return p && p.title && p.title !== s ? `${p.title} (${s})` : s;
+    };
 
     const pf = $('project-filter');
     const prevPf = pf.value || 'all';
     pf.replaceChildren(
       Object.assign(el('option', '', 'All projects'), { value: 'all' }),
-      ...slugs.map((s) => Object.assign(el('option', '', s), { value: s }))
+      ...slugs.map((s) => Object.assign(el('option', '', labelOf(s)), { value: s }))
     );
     pf.value = slugs.includes(prevPf) ? prevPf : 'all';
 
     for (const id of ['ns-project', 'log-project-select']) {
       const sel = $(id);
       const prev = sel.value || currentProject || slugs[0];
-      sel.replaceChildren(...slugs.map((s) => Object.assign(el('option', '', s), { value: s })));
+      sel.replaceChildren(...slugs.map((s) => Object.assign(el('option', '', labelOf(s)), { value: s })));
       sel.value = slugs.includes(prev) ? prev : slugs[0];
     }
     if (!logProject || !slugs.includes(logProject)) logProject = currentProject || slugs[0];
@@ -457,13 +742,18 @@
     const filtered = convs.filter((c) => {
       if (filterProj !== 'all' && c.project !== filterProj) return false;
       if (!q) return true;
-      const hay = `${c.thread_id} ${c.project} ${c.latest ? `${c.latest.from} ${c.latest.subject} ${c.latest.body}` : ''}`.toLowerCase();
+      const hay = `${c.title} ${c.thread_id} ${c.projectTitle} ${c.project} ${c.latest ? `${c.latest.from} ${c.latest.subject} ${c.latest.body}` : ''}`.toLowerCase();
       return hay.includes(q);
     });
 
     $('nav-chats-badge').textContent = String(convs.length);
-    const counts = (overview && overview.counts) || {};
-    $('nav-sessions-badge').textContent = String(counts.active_sessions || 0);
+    const activeProjs = ((overview && overview.projects) || []).filter((p) => !p.archived);
+    $('nav-projects-badge').textContent = String(activeProjs.length);
+    const instances = (overview && overview.instances) || [];
+    const liveAgents = instances.length
+      ? instances.filter((i) => i.online !== false && i.state !== 'offline').length
+      : ((overview && overview.connected_agents) || []).filter((a) => a.online).length;
+    $('nav-agents-badge').textContent = String(liveAgents);
     $('nav-locks-badge').textContent = String(allLocks().length);
 
     if (!filtered.length) {
@@ -476,9 +766,9 @@
       const btn = el(
         'button',
         `conv-item${isActive ? ' active' : ''}`,
-        el('div', 'conv-top', el('span', 'conv-title', c.thread_id), el('span', 'conv-time', fmtShortTime(c.updatedAt))),
+        el('div', 'conv-top', el('span', 'conv-title', c.title), el('span', 'conv-time', fmtShortTime(c.updatedAt))),
         el('div', 'conv-preview', preview),
-        el('div', 'conv-meta', el('span', 'proj-badge', c.project), el('span', 'msg-count', `${c.count}`))
+        el('div', 'conv-meta', el('span', 'proj-badge', c.projectTitle), el('span', 'msg-count', `${c.count}`))
       );
       btn.type = 'button';
       btn.addEventListener('click', () => selectConversation(c.project, c.thread_id));
@@ -518,18 +808,43 @@
     }
 
     const board = boards.get(currentProject);
-    const msgs = ((board && board.messages) || []).filter((m) => m.thread_id === activeThread).slice().sort((a, b) => a.id - b.id);
-    const participants = [...new Set(msgs.flatMap((m) => [m.from, ...String(m.to || '').split(',').map((s) => s.trim())]).filter(Boolean))];
+    const meta = projectMetaFor(currentProject);
+    const wsBanner = $('workspace-banner');
+    const writers = meta && meta.kind === 'workspace' && meta.available !== false
+      ? Object.entries(meta.workspace_auth || {}).filter(([, m]) => m === 'read_write').map(([a]) => a)
+      : [];
+    if (meta && meta.kind === 'workspace' && meta.available === false) {
+      wsBanner.hidden = false;
+      wsBanner.textContent = meta.host_online === false
+        ? `Host "${meta.host}" is currently offline — workspace files are temporarily unavailable.`
+        : `Workspace directory for "${meta.title || currentProject}" is currently unavailable (external drive unmounted or folder moved).`;
+    } else if (writers.length) {
+      wsBanner.hidden = false;
+      wsBanner.textContent = `✎ Write access enabled for: ${writers.join(', ')} (manage in Projects → ${meta.title || currentProject}).`;
+    } else {
+      wsBanner.hidden = true;
+      wsBanner.textContent = '';
+    }
 
-    $('chat-title').textContent = activeThread;
-    $('chat-project-pill').textContent = currentProject;
+    const msgs = ((board && board.messages) || []).filter((m) => m.thread_id === activeThread).slice().sort((a, b) => a.id - b.id);
+    const threadRow = ((board && board.threads) || []).find((t) => t.thread_id === activeThread);
+    const hasEffectiveList = Boolean(threadRow && Array.isArray(threadRow.effective_participants));
+    const effectiveTeam = hasEffectiveList ? threadRow.effective_participants : [];
+    const participants = hasEffectiveList
+      ? effectiveTeam
+      : [...new Set(msgs.flatMap((m) => [m.from, ...String(m.to || '').split(',').map((s) => s.trim())]).filter(Boolean))];
+    const chatTitle = threadDisplayTitle(currentProject, activeThread);
+    const projTitle = projectDisplayTitle(currentProject);
+
+    $('chat-title').textContent = chatTitle;
+    $('chat-project-pill').textContent = projTitle;
     $('chat-project-pill').hidden = false;
     $('chat-subtitle').textContent = msgs.length
-      ? `${msgs.length} message${msgs.length === 1 ? '' : 's'} · ${participants.join(', ')}`
-      : 'No messages yet — send the first one below.';
+      ? `${msgs.length} message${msgs.length === 1 ? '' : 's'} · ${participants.length ? participants.join(', ') : 'no active agents'}`
+      : `Ready · ${participants.length ? `team: ${participants.join(', ')}` : 'no active agents'}`;
 
     const key = `${currentProject}::${activeThread}`;
-    const fingerprint = `${key}|${msgs.map((m) => `${m.id}:${(Array.isArray(m.deliveries) ? m.deliveries : []).map((d) => `${d.agent}=${d.state}:${d.error || ''}`).join(',')}`).join('|')}`;
+    const fingerprint = `${key}|${chatTitle}|${msgs.map((m) => `${m.id}:${(Array.isArray(m.deliveries) ? m.deliveries : []).map((d) => `${d.agent}=${d.state}:${d.error || ''}`).join(',')}`).join('|')}`;
     const wasNearBottom = isNearBottom(feed);
     const changedConv = key !== lastRenderedKey;
     const gotNewMsg = msgs.length > lastRenderedCount;
@@ -546,9 +861,9 @@
         const mine = String(m.from || '').toLowerCase() === 'deepak';
         const showSubject = m.subject && m.subject.trim() && !m.subject.trim().startsWith(m.body.trim().slice(0, 24));
         const subjEl = showSubject ? el('div', 'msg-subject') : null;
-        if (subjEl) appendRichText(subjEl, m.subject);
+        if (subjEl) appendInlineRich(subjEl, m.subject);
         const bodyEl = el('div', 'msg-body');
-        appendRichText(bodyEl, m.body);
+        appendMarkdown(bodyEl, m.body);
 
         const replyBtn = el('button', 'msg-reply-btn', 'Reply');
         replyBtn.type = 'button';
@@ -582,6 +897,9 @@
               const label = st === 'queued_offline' ? 'queued' : st.replace('_', ' ');
               const pill = el('span', `deliv-pill ${st}`, `${target}: ${label}`);
               pill.title = d.error || (st === 'queued_offline' ? 'queued (waiting for an idle instance)' : st);
+              if (st === 'failed' && d.error) {
+                pill.addEventListener('click', () => alert(`${target} delivery failed:\n\n${d.error}`));
+              }
               return pill;
             }))
           : null;
@@ -624,10 +942,81 @@
       return el('div', 'row-item compact', el('div', '', el('strong', '', s.label || s.agent), el('div', 'muted-xs', `${s.state}${s.stale ? ' (stale)' : ''} · ${ageLabel(s.age_sec)}`)), ctrl);
     });
 
+    const meta = projectMetaFor(currentProject);
+    const hasMacWs = Boolean(meta && meta.kind === 'workspace' && meta.host);
+    const wsGroup = el('div', 'insp-group', el('span', 'micro-label', 'Project & folder access'), el('strong', '', projectDisplayTitle(currentProject)), el('span', 'muted-xs', `Slug: ${currentProject} · Thread ID: ${activeThread || '—'}`));
+    if (meta && (meta.registered || hasMacWs)) {
+      const statusText = hasMacWs
+        ? (meta.available ? `● ${meta.host} workspace available` : (meta.host_online ? '⚠ Workspace directory unavailable' : `○ Host ${meta.host} offline`))
+        : 'Discussion-only project';
+      wsGroup.append(el('span', `mini-tag ${hasMacWs ? (meta.available ? 'ok' : 'warn') : ''}`, statusText));
+      if (hasMacWs) {
+        const agents = knownAgentsOnly();
+        const maxMode = meta.max_mode || hostMaxModeFor(meta.host);
+        const allowWrite = maxMode === 'read_write';
+        const defaultMac = new Set(agents.filter((a) => ['claude', 'codex', 'neon'].includes(a)));
+        const selects = new Map();
+        const rows = el('div', 'team-rows');
+        for (const a of agents) {
+          const cur = meta.registered
+            ? ((meta.workspace_auth || {})[a] || 'chat_only')
+            : (defaultMac.has(a) ? 'read_only' : 'chat_only');
+          const sel = el('select', 'small-select',
+            Object.assign(el('option', '', 'Chat only'), { value: 'chat_only' }),
+            Object.assign(el('option', '', 'Read'), { value: 'read_only' }),
+            ...(allowWrite ? [Object.assign(el('option', '', '✎ Write'), { value: 'read_write' })] : [])
+          );
+          sel.value = (!allowWrite && cur === 'read_write') ? 'read_only' : cur;
+          selects.set(a, sel);
+          rows.append(el('div', 'team-row', el('span', '', a), sel));
+        }
+        const stEl = el('span', 'muted-xs', '');
+        const saveAccessBtn = el('button', 'btn small primary', meta.registered ? 'Save folder access' : 'Enable & save access');
+        saveAccessBtn.type = 'button';
+        saveAccessBtn.addEventListener('click', async () => {
+          saveAccessBtn.disabled = true;
+          stEl.textContent = 'Saving…';
+          try {
+            const auth = {};
+            for (const [a, sel] of selects.entries()) auth[a] = sel.value;
+            if (meta.registered) {
+              await api(`./api/projects/${encodeURIComponent(meta.slug)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ workspace_auth: auth }),
+              });
+            } else {
+              await api('./api/projects/register', {
+                method: 'POST',
+                body: JSON.stringify({
+                  kind: 'workspace',
+                  slug: meta.slug,
+                  host: meta.host,
+                  title: meta.title || meta.slug,
+                  default_team: agents,
+                  workspace_auth: auth,
+                }),
+              });
+            }
+            stEl.textContent = 'Saved.';
+            await refreshAll();
+          } catch (err) {
+            stEl.textContent = `Error: ${err.message}`;
+          } finally {
+            saveAccessBtn.disabled = false;
+          }
+        });
+        wsGroup.append(rows, el('div', 'card-actions', saveAccessBtn), stEl);
+      }
+      const manageBtn = el('button', 'btn small ghost', 'Open project workspace');
+      manageBtn.type = 'button';
+      manageBtn.addEventListener('click', () => openProjectWorkspace(meta.slug));
+      wsGroup.append(manageBtn);
+    }
+
     const policyGroup = buildPolicyInspectorGroup(currentProject, activeThread, board);
 
     body.replaceChildren(
-      el('div', 'insp-group', el('span', 'micro-label', 'Project'), el('strong', '', currentProject), el('span', 'muted-xs', `Thread: ${activeThread || '—'}`)),
+      wsGroup,
       policyGroup,
       el('div', 'insp-group', el('span', 'micro-label', 'Read receipts'), ...(receiptRows.length ? receiptRows : [el('span', 'muted-xs', 'None yet')])),
       el('div', 'insp-group', el('span', 'micro-label', `Active locks (${locks.length})`), ...(lockRows.length ? lockRows : [el('span', 'muted-xs', 'No locks')])),
@@ -636,12 +1025,46 @@
   }
 
   function buildPolicyInspectorGroup(project, threadId, board) {
-    const group = el('div', 'insp-group', el('span', 'micro-label', 'Room autonomy'));
+    const group = el('div', 'insp-group', el('span', 'micro-label', 'Chat policy & participants'));
     if (!threadId) {
-      group.append(el('span', 'muted-xs', 'Select a thread to configure autonomy.'));
+      group.append(el('span', 'muted-xs', 'Select a thread to configure policy.'));
       return group;
     }
     const existing = (board && board.thread_policies && board.thread_policies[threadId]) || (board && board.policy) || {};
+    const meta = projectMetaFor(project);
+    const titleIn = document.createElement('input');
+    titleIn.type = 'text';
+    titleIn.maxLength = 120;
+    titleIn.placeholder = threadId;
+    titleIn.value = existing.title || '';
+
+    const memSel = el('select', '',
+      Object.assign(el('option', '', 'Use project team (inherit)'), { value: 'inherit' }),
+      Object.assign(el('option', '', 'Customize participants'), { value: 'custom' }),
+      Object.assign(el('option', '', 'All eligible agents'), { value: 'all' })
+    );
+    const initialMem = existing.membership || ((existing.participants && existing.participants.length) ? 'custom' : (meta && meta.registered ? 'inherit' : 'all'));
+    memSel.value = initialMem;
+
+    const allAgents = knownAgentsOnly();
+    const selectedSet = new Set(existing.participants || []);
+    const customChecks = el('div', 'check-grid');
+    const checkInputs = new Map();
+    for (const a of allAgents) {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = selectedSet.has(a);
+      checkInputs.set(a, cb);
+      customChecks.append(el('label', '', cb, a));
+    }
+    const inheritHint = el('span', 'muted-xs', meta && meta.default_team && meta.default_team.length ? `Project team: ${meta.default_team.join(', ')}` : 'Project team is empty');
+    const syncMemVisibility = () => {
+      customChecks.hidden = memSel.value !== 'custom';
+      inheritHint.hidden = memSel.value !== 'inherit';
+    };
+    memSel.addEventListener('change', syncMemVisibility);
+    syncMemVisibility();
+
     const autoSel = el('select', '',
       Object.assign(el('option', '', 'auto (reply freely)'), { value: 'auto' }),
       Object.assign(el('option', '', 'ask (confirm first)'), { value: 'ask' }),
@@ -660,6 +1083,10 @@
     const saveBtn = el('button', 'btn small', 'Save policy');
     saveBtn.type = 'submit';
     const form = el('form', 'insp-policy-form',
+      el('label', '', 'Display title', titleIn),
+      el('label', '', 'Participants', memSel),
+      inheritHint,
+      customChecks,
       el('label', '', 'Autonomy mode', autoSel),
       el('label', '', 'Max consecutive A2A hops', hopsIn),
       el('label', 'insp-check', bcastIn, 'Enable human broadcasts'),
@@ -671,19 +1098,24 @@
       saveBtn.disabled = true;
       status.textContent = 'Saving…';
       try {
+        const chosenParticipants = memSel.value === 'custom'
+          ? [...checkInputs.entries()].filter(([, cb]) => cb.checked).map(([a]) => a)
+          : [];
         await api(`./api/projects/${encodeURIComponent(project)}/threads/${encodeURIComponent(threadId)}/policy`, {
           method: 'PATCH',
           body: JSON.stringify({
+            title: titleIn.value.trim(),
+            membership: memSel.value,
+            participants: chosenParticipants,
             autonomy: autoSel.value,
             max_a2a_hops: Math.max(1, Number(hopsIn.value) || 6),
             human_broadcast: bcastIn.checked,
           }),
         });
         status.textContent = 'Saved.';
+        await refreshAll();
       } catch (err) {
-        status.textContent = err.message.includes('404') || err.message.includes('405')
-          ? 'VPS policy route not live yet.'
-          : `Error: ${err.message}`;
+        status.textContent = `Error: ${err.message}`;
       } finally {
         saveBtn.disabled = false;
       }
@@ -692,15 +1124,398 @@
     return group;
   }
 
-  function renderSessionsView() {
+  // -------------------- Projects view & Project Workspace detail --------------------
+  function hostMaxModeFor(hostId) {
+    const h = ((overview && overview.hosts) || []).find((x) => x.host_id === hostId);
+    return (h && h.max_mode) || 'read_only';
+  }
+
+  function renderTeamEditor(container, agents, selectedTeam, workspaceAuth, isWorkspace, maxMode = 'read_write') {
+    const teamSet = new Set(selectedTeam || []);
+    const allowWrite = isWorkspace && maxMode === 'read_write';
+    const controls = [];
+    container.replaceChildren(...agents.map((agent) => {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = teamSet.has(agent);
+      const opts = [
+        Object.assign(el('option', '', 'Chat only'), { value: 'chat_only' }),
+        Object.assign(el('option', '', 'Read'), { value: 'read_only' }),
+      ];
+      if (allowWrite) opts.push(Object.assign(el('option', '', '✎ Write'), { value: 'read_write' }));
+      const sel = el('select', '', ...opts);
+      const rawMode = workspaceAuth && workspaceAuth[agent]
+        ? workspaceAuth[agent]
+        : (cb.checked && isWorkspace ? 'read_only' : 'chat_only');
+      const curMode = !isWorkspace ? 'chat_only' : (!allowWrite && rawMode === 'read_write' ? 'read_only' : rawMode);
+      sel.value = curMode;
+      sel.disabled = !isWorkspace;
+      cb.addEventListener('change', () => {
+        if (isWorkspace && cb.checked && sel.value === 'chat_only') sel.value = 'read_only';
+        if (!cb.checked) sel.value = 'chat_only';
+      });
+      controls.push({ agent, cb, sel });
+      return el('div', 'team-row', el('label', '', cb, agent), sel);
+    }));
+    return () => {
+      const team = controls.filter((c) => c.cb.checked).map((c) => c.agent);
+      const auth = {};
+      if (isWorkspace) {
+        for (const c of controls) auth[c.agent] = c.sel.value;
+      }
+      return { default_team: team, workspace_auth: auth };
+    };
+  }
+
+  function renderProjectDetailView(p) {
+    const pane = $('project-detail-pane');
+    const title = p.title || p.slug;
+    $('projects-heading').textContent = title;
+    $('projects-sub').textContent = p.registered
+      ? `${p.slug} · ${p.kind === 'workspace' ? `Mac workspace (${p.host})` : 'Discussion-only'}${p.archived ? ' · Archived' : ''}`
+      : `${p.slug} · Legacy bus project`;
+    $('project-back-btn').hidden = false;
+    $('show-archived-wrap').hidden = true;
+    $('projects-list-pane').hidden = true;
+    pane.hidden = false;
+
+    const projChats = allConversations().filter((c) => c.project === p.slug);
+    const newChatBtn = el('button', 'btn small primary', '+ New chat');
+    newChatBtn.type = 'button';
+    newChatBtn.addEventListener('click', () => openNewChatDialog(p.slug));
+
+    const chatsList = projChats.length
+      ? el('div', 'stack-list', ...projChats.map((c) => {
+          const preview = c.latest ? `${c.latest.from}: ${c.latest.subject || c.latest.body}` : 'Empty chat — click to start';
+          const row = el('div', 'row-item clickable',
+            el('div', '', el('strong', '', c.title), el('div', 'muted-xs', preview)),
+            el('span', 'muted-xs', `${c.count} · ${fmtShortTime(c.updatedAt)}`)
+          );
+          row.addEventListener('click', () => selectConversation(p.slug, c.thread_id));
+          return row;
+        }))
+      : el('p', 'muted', 'No chats in this project yet. Click "+ New chat" to start one.');
+
+    const chatsSection = el('div', 'proj-detail-section',
+      el('div', 'proj-detail-head', el('h2', '', `Chats (${projChats.length})`), newChatBtn),
+      chatsList
+    );
+
+    const propsSection = el('div', 'proj-detail-section');
+    const tags = [];
+    if (p.registered) {
+      tags.push(el('span', 'mini-tag', p.kind === 'workspace' ? `Mac (${p.host})` : 'Discussion'));
+      if (p.kind === 'workspace') {
+        tags.push(el('span', `mini-tag ${p.available ? 'ok' : 'warn'}`, p.available ? '● Workspace available' : (p.host_online ? '⚠ Unmounted' : '○ Host offline')));
+      }
+      if (p.archived) tags.push(el('span', 'mini-tag warn', 'Archived'));
+    } else {
+      tags.push(el('span', 'mini-tag', 'Legacy bus project'));
+    }
+    const ind = p.indicators || {};
+    if (ind.has_git) tags.push(el('span', 'mini-tag', 'git'));
+    if (ind.has_memory_bank) tags.push(el('span', 'mini-tag', 'Memory Bank'));
+    if (ind.has_latex) tags.push(el('span', 'mini-tag', 'LaTeX'));
+
+    propsSection.append(
+      el('div', 'proj-detail-head', el('h2', '', 'Team & Workspace Access')),
+      el('div', 'catalog-tags', ...tags)
+    );
+
+    const hasMacWorkspace = p.kind === 'workspace' && Boolean(p.host);
+    if (p.registered || hasMacWorkspace) {
+      const teamBox = el('div', 'team-rows');
+      const agents = knownAgentsOnly();
+      const defaultMac = agents.filter((a) => ['claude', 'codex', 'neon'].includes(a));
+      const initTeam = p.registered ? (p.default_team || []) : (defaultMac.length ? defaultMac : agents);
+      const initAuth = p.registered ? (p.workspace_auth || {}) : null;
+      const maxMode = hasMacWorkspace ? (p.max_mode || hostMaxModeFor(p.host)) : 'chat_only';
+      const readTeamValues = renderTeamEditor(
+        teamBox,
+        agents,
+        initTeam,
+        initAuth,
+        hasMacWorkspace,
+        maxMode
+      );
+      const saveStatus = el('span', 'muted-xs', '');
+      const saveBtn = el('button', 'btn small primary', p.registered ? 'Save team & permissions' : 'Enable & save permissions');
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
+        saveStatus.textContent = 'Saving…';
+        try {
+          const vals = readTeamValues();
+          if (p.registered) {
+            await api(`./api/projects/${encodeURIComponent(p.slug)}`, {
+              method: 'PATCH',
+              body: JSON.stringify(vals),
+            });
+          } else {
+            await api('./api/projects/register', {
+              method: 'POST',
+              body: JSON.stringify({
+                kind: 'workspace',
+                slug: p.slug,
+                host: p.host,
+                title: p.title || p.slug,
+                default_team: vals.default_team,
+                workspace_auth: vals.workspace_auth,
+              }),
+            });
+          }
+          saveStatus.textContent = 'Saved.';
+          await refreshAll();
+        } catch (err) {
+          saveStatus.textContent = `Error: ${err.message}`;
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      const actions = [saveBtn];
+      if (p.registered) {
+        const settingsBtn = el('button', 'btn small ghost', 'Rename / Archive / Remove');
+        settingsBtn.type = 'button';
+        settingsBtn.addEventListener('click', () => openProjectSettingsDialog(p));
+        actions.push(settingsBtn);
+      }
+      propsSection.append(
+        el('p', 'muted-xs', !p.registered && hasMacWorkspace
+          ? `Matched Mac folder on ${p.host}. Choose Read / Write access per agent and click Enable & save to manage permissions.`
+          : hasMacWorkspace
+            ? 'Grant or retract Read / Write access per agent. Changing permissions resets that agent’s CLI session on its next turn.'
+            : 'Discussion-only project (no local workspace access).'),
+        teamBox,
+        el('div', 'card-actions', ...actions),
+        saveStatus
+      );
+    } else {
+      propsSection.append(el('p', 'muted-xs', 'This legacy project is not linked to a discovered Mac folder yet. Use "+ Add project" to browse Mac folders.'));
+    }
+
+    pane.replaceChildren(el('div', 'proj-detail-layout', chatsSection, propsSection));
+  }
+
+  function renderProjectsView() {
+    if (!overview) return;
+    if (selectedProjectDetail) {
+      const target = (overview.projects || []).find((p) => p.slug === selectedProjectDetail);
+      if (target) {
+        renderProjectDetailView(target);
+        return;
+      }
+      selectedProjectDetail = '';
+    }
+    $('projects-heading').textContent = 'Projects';
+    $('projects-sub').textContent = 'Click any project to view its chats, assigned agents, and Read/Write permissions.';
+    $('project-back-btn').hidden = true;
+    $('show-archived-wrap').hidden = false;
+    $('projects-list-pane').hidden = false;
+    $('project-detail-pane').hidden = true;
+
+    const hosts = overview.hosts || [];
+    const discCount = overview.discovered_count || 0;
+    $('hosts-strip').replaceChildren(
+      ...(hosts.length
+        ? hosts.map((h) => el(
+            'span',
+            `host-pill${h.online ? ' online' : ''}`,
+            el('span', 'dot'),
+            `${h.label || h.host_id} · ${h.online ? 'Online' : `Offline (${ageLabel(h.age_sec)})`} · ${discCount} discovered · ceiling: ${h.max_mode}`
+          ))
+        : [el('span', 'muted-xs', 'No host scanners connected yet.')])
+    );
+
+    const showArchived = $('show-archived-projects').checked;
+    const projects = (overview.projects || []).filter((p) => showArchived || !p.archived);
+    if (!projects.length) {
+      $('projects-grid').replaceChildren(el('p', 'muted', 'No projects yet. Click "+ Add project" to browse discovered Mac projects or create a discussion project.'));
+      return;
+    }
+    const convs = allConversations();
+    $('projects-grid').replaceChildren(...projects.map((p) => {
+      const title = p.title || p.slug;
+      const chatCount = convs.filter((c) => c.project === p.slug).length;
+      const tags = [];
+      if (p.registered) {
+        tags.push(el('span', 'mini-tag', p.kind === 'workspace' ? `Mac (${p.host})` : 'Discussion'));
+        if (p.kind === 'workspace') {
+          tags.push(el('span', `mini-tag ${p.available ? 'ok' : 'warn'}`, p.available ? '● Available' : (p.host_online ? '⚠ Unmounted' : '○ Host offline')));
+        }
+        if (p.archived) tags.push(el('span', 'mini-tag warn', 'Archived'));
+      } else {
+        tags.push(el('span', 'mini-tag', 'Legacy bus project'));
+      }
+      const ind = p.indicators || {};
+      if (ind.has_git) tags.push(el('span', 'mini-tag', 'git'));
+      if (ind.has_memory_bank) tags.push(el('span', 'mini-tag', 'Memory Bank'));
+      if (ind.has_latex) tags.push(el('span', 'mini-tag', 'LaTeX'));
+
+      const teamChips = (p.default_team || []).map((a) => {
+        const raw = (p.workspace_auth || {})[a] || 'chat_only';
+        const mode = raw === 'read_write' ? '✎ Write' : raw === 'read_only' ? 'Read' : 'Chat';
+        const cls = raw === 'read_write' ? 'warn' : raw === 'read_only' ? 'ok' : '';
+        return el('span', `mini-tag ${cls}`, `${a}: ${mode}`);
+      });
+
+      const openBtn = el('button', 'btn small primary', `Open (${chatCount} chat${chatCount === 1 ? '' : 's'})`);
+      openBtn.type = 'button';
+      openBtn.addEventListener('click', (e) => { e.stopPropagation(); openProjectWorkspace(p.slug); });
+
+      const newChatBtn = el('button', 'btn small ghost', '+ New chat');
+      newChatBtn.type = 'button';
+      newChatBtn.addEventListener('click', (e) => { e.stopPropagation(); openNewChatDialog(p.slug); });
+
+      const card = el(
+        'article',
+        `card clickable${p.archived ? ' stale' : ''}`,
+        el('div', 'card-top',
+          el('div', '', el('h3', '', title), title !== p.slug ? el('div', 'muted-xs', p.slug) : null),
+          el('span', 'muted-xs', `${p.unread || 0} unread`)
+        ),
+        el('div', 'catalog-tags', ...tags),
+        teamChips.length ? el('div', 'catalog-tags', ...teamChips) : el('div', 'muted-xs', p.registered ? 'No default team assigned' : 'Manage via room policy'),
+        el('div', 'card-actions', openBtn, newChatBtn)
+      );
+      card.addEventListener('click', () => openProjectWorkspace(p.slug));
+      return card;
+    }));
+  }
+
+  let getAddTeamValues = () => ({ default_team: [], workspace_auth: {} });
+  let getEditTeamValues = () => ({ default_team: [], workspace_auth: {} });
+
+  function renderAddProjectCatalog() {
+    const list = $('ap-catalog-list');
+    const q = $('ap-search').value.trim().toLowerCase();
+    const discovered = (catalogCache && catalogCache.discovered) || [];
+    const filtered = discovered.filter((d) => {
+      if (!q) return true;
+      const indText = Object.entries(d.indicators || {}).filter(([, v]) => v).map(([k]) => k).join(' ');
+      return `${d.name} ${d.slug} ${d.root_label || ''} ${d.host_label || ''} ${indText}`.toLowerCase().includes(q);
+    });
+    if (!filtered.length) {
+      list.replaceChildren(el('p', 'muted-xs', discovered.length ? 'No matching projects.' : 'No discovered projects reported by host yet.'));
+      return;
+    }
+    list.replaceChildren(...filtered.slice(0, 80).map((d) => {
+      const isSel = selectedDiscovered && selectedDiscovered.host === d.host && selectedDiscovered.slug === d.slug;
+      const indTags = [];
+      if (d.root_label) indTags.push(el('span', 'mini-tag', d.root_label));
+      if (d.indicators && d.indicators.has_memory_bank) indTags.push(el('span', 'mini-tag ok', 'MB'));
+      if (d.indicators && d.indicators.has_git) indTags.push(el('span', 'mini-tag', 'git'));
+      if (d.indicators && d.indicators.has_latex) indTags.push(el('span', 'mini-tag', 'LaTeX'));
+      const statusTag = d.registered
+        ? el('span', 'mini-tag', 'Registered')
+        : el('span', `mini-tag ${d.available ? 'ok' : 'warn'}`, d.available ? '● Available' : '○ Offline');
+      const btn = el(
+        'button',
+        `catalog-item${isSel ? ' selected' : ''}${d.registered ? ' registered' : ''}`,
+        el('div', '', el('strong', '', d.name), el('div', 'catalog-tags', el('span', 'muted-xs', d.slug), ...indTags)),
+        statusTag
+      );
+      btn.type = 'button';
+      btn.disabled = d.registered;
+      btn.addEventListener('click', () => {
+        selectedDiscovered = d;
+        $('ap-title').value = d.name;
+        $('ap-selected-summary').textContent = `Selected: ${d.name} (${d.slug}) on ${d.host_label || d.host}${d.root_label ? ` · ${d.root_label}` : ''}`;
+        const agents = knownAgentsOnly();
+        const defaultTeam = agents.filter((a) => ['claude', 'codex', 'neon'].includes(a));
+        getAddTeamValues = renderTeamEditor($('ap-team-list'), agents, defaultTeam.length ? defaultTeam : agents, null, true, d.max_mode || 'read_only');
+        renderAddProjectCatalog();
+      });
+      return btn;
+    }));
+  }
+
+  function setAddProjectMode(mode) {
+    addProjectMode = mode;
+    const isWs = mode === 'workspace';
+    $('ap-tab-browse').classList.toggle('active', isWs);
+    $('ap-tab-discussion').classList.toggle('active', !isWs);
+    $('ap-browse-pane').hidden = !isWs;
+    $('ap-slug-wrap').hidden = isWs;
+    $('ap-error').textContent = '';
+    const agents = knownAgentsOnly();
+    const defaultTeam = agents.filter((a) => ['claude', 'codex', 'neon'].includes(a));
+    const maxMode = isWs ? ((selectedDiscovered && selectedDiscovered.max_mode) || 'read_write') : 'chat_only';
+    getAddTeamValues = renderTeamEditor($('ap-team-list'), agents, defaultTeam.length ? defaultTeam : agents, null, isWs, maxMode);
+  }
+
+  async function openAddProjectDialog() {
+    selectedDiscovered = null;
+    $('ap-search').value = '';
+    $('ap-title').value = '';
+    $('ap-slug').value = '';
+    $('ap-selected-summary').textContent = 'Select a discovered project above.';
+    setAddProjectMode('workspace');
+    $('add-project-dialog').showModal();
+    $('ap-catalog-list').replaceChildren(el('p', 'muted-xs', 'Loading Mac project catalog…'));
+    try {
+      catalogCache = await api('./api/catalog');
+      renderAddProjectCatalog();
+    } catch (err) {
+      $('ap-error').textContent = err.message;
+    }
+  }
+
+  function openProjectSettingsDialog(proj) {
+    editingProject = proj;
+    $('ps-meta').textContent = `${proj.slug} · ${proj.kind === 'workspace' ? `Mac workspace (${proj.host})` : 'Discussion-only'}`;
+    $('ps-title').value = proj.title || proj.slug;
+    $('ps-archived').checked = Boolean(proj.archived);
+    $('ps-error').textContent = '';
+    const maxMode = proj.kind === 'workspace' ? hostMaxModeFor(proj.host) : 'chat_only';
+    getEditTeamValues = renderTeamEditor(
+      $('ps-team-list'),
+      knownAgentsOnly(),
+      proj.default_team || [],
+      proj.workspace_auth || {},
+      proj.kind === 'workspace',
+      maxMode
+    );
+    $('project-settings-dialog').showModal();
+  }
+
+  function syncNewChatDefaultsForProject(slug) {
+    const meta = projectMetaFor(slug);
+    const isReg = Boolean(meta && meta.registered);
+    $('ns-membership').value = isReg ? 'inherit' : 'all';
+    const box = $('ns-custom-box');
+    const preselected = new Set(isReg ? (meta.default_team || []) : knownAgentsOnly());
+    box.replaceChildren(...knownAgentsOnly().map((a) => {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = a;
+      cb.checked = preselected.has(a);
+      return el('label', '', cb, a);
+    }));
+    box.hidden = $('ns-membership').value !== 'custom';
+  }
+
+  function openNewChatDialog(presetProject = '') {
+    $('ns-error').textContent = '';
+    $('ns-title').value = '';
+    syncProjectSelects();
+    syncRecipientSelects();
+    if (presetProject) $('ns-project').value = presetProject;
+    syncNewChatDefaultsForProject($('ns-project').value);
+    $('new-session-dialog').showModal();
+    $('ns-title').focus();
+  }
+
+  function renderAgentsView() {
     if (!overview) return;
     const c = overview.counts || {};
+    const instances = overview.instances || [];
+    const liveInst = instances.filter((i) => i.online !== false && i.state !== 'offline').length;
     const items = [
+      ['Agents online', liveInst, liveInst ? '' : 'warn'],
       ['Projects', c.projects || 0, ''],
-      ['Active sessions', c.active_sessions || 0, ''],
+      ['Unread', c.unread || 0, c.unread ? 'warn' : ''],
       ['Needs input', c.needs_input || 0, c.needs_input ? 'warn' : ''],
       ['Blocked', c.blocked_sessions || 0, c.blocked_sessions ? 'bad' : ''],
-      ['Unread', c.unread || 0, c.unread ? 'warn' : ''],
       ['Locks', allLocks().length, ''],
     ];
     $('stats-row').replaceChildren(...items.map(([label, val, cls]) => el('div', `stat-card ${cls}`, el('strong', '', val), el('span', 'muted-xs', label))));
@@ -730,11 +1545,42 @@
       );
     }
 
+    const dirGrid = $('agents-dir-grid');
+    if (instances.length) {
+      dirGrid.replaceChildren(...instances.map((inst) => {
+        const online = inst.online !== false && inst.state !== 'offline';
+        const wake = (inst.capabilities && inst.capabilities.wake_mode) || 'none';
+        const sessCount = inst.sessions ? Object.keys(inst.sessions).length : 0;
+        const projList = (overview.projects || []).filter((p) => (p.default_team || []).includes(inst.agent));
+        return el(
+          'article',
+          `card${online ? '' : ' stale'}`,
+          el('div', 'card-top',
+            el('div', '', el('h3', '', inst.agent), el('div', 'muted-xs', `${inst.location || inst.host} · ${inst.instance_id}`)),
+            el('span', `status-tag ${online ? 'status-working' : 'status-paused'}`, online ? (wake === 'email' ? 'On wake' : 'Online') : 'Offline')
+          ),
+          el('div', 'catalog-tags',
+            el('span', 'mini-tag', `wake: ${wake}`),
+            el('span', 'mini-tag', `autonomy: ${inst.autonomy || 'manual'}`),
+            el('span', 'mini-tag', `${sessCount} active chat context${sessCount === 1 ? '' : 's'}`)
+          ),
+          projList.length
+            ? el('div', 'muted-xs', `Assigned projects: ${projList.map((p) => p.title || p.slug).join(', ')}`)
+            : el('div', 'muted-xs', `Heartbeat ${ageLabel(inst.age_sec)} ago`)
+        );
+      }));
+    } else {
+      dirGrid.replaceChildren(el('p', 'muted', 'No enrolled agent adapters yet.'));
+    }
+
     const sessions = overview.sessions || [];
+    const wrap = $('manual-sessions-wrap');
     if (!sessions.length) {
-      $('sessions-grid').replaceChildren(el('p', 'muted', 'No ongoing agent sessions reported yet.'));
+      wrap.hidden = true;
+      $('sessions-grid').replaceChildren();
       return;
     }
+    wrap.hidden = false;
     $('sessions-grid').replaceChildren(...sessions.map((s) => {
       const cls = `card${s.state === 'blocked' ? ' blocked' : s.needs_input ? ' needs-input' : ''}${s.stale ? ' stale' : ''}`;
       const ctrl = el('button', 'btn small', 'Control');
@@ -865,9 +1711,10 @@
       syncRecipientSelects();
       renderAgentsStrip();
       renderSidebarConversations();
+      renderProjectsView();
       renderChat(false);
       renderInspector();
-      renderSessionsView();
+      renderAgentsView();
       renderLocksView();
       if (activeView === 'log') await loadLogs();
       document.title = `${(overview.counts?.blocked_sessions || 0) + (overview.counts?.needs_input || 0) ? `(${(overview.counts?.blocked_sessions || 0) + (overview.counts?.needs_input || 0)}) ` : ''}Agent Bus Hub`;
@@ -1020,7 +1867,12 @@
     inspectorOpen = false;
     $('inspector').hidden = true;
   });
-  $('attention-btn').addEventListener('click', () => switchView('sessions'));
+  $('attention-btn').addEventListener('click', () => switchView('agents'));
+  $('project-back-btn').addEventListener('click', () => {
+    selectedProjectDetail = '';
+    writeRoute(true);
+    renderProjectsView();
+  });
 
   $('sidebar-search').addEventListener('input', renderSidebarConversations);
   $('project-filter').addEventListener('change', renderSidebarConversations);
@@ -1055,23 +1907,113 @@
     updateLatexPreview();
   });
 
-  $('new-session-btn').addEventListener('click', () => {
-    $('ns-error').textContent = '';
-    $('ns-thread').value = `chat-${Date.now().toString(36).slice(-4)}`;
-    syncProjectSelects();
-    syncRecipientSelects();
-    $('new-session-dialog').showModal();
+  $('new-session-btn').addEventListener('click', () => openNewChatDialog(currentProject));
+  $('ns-project').addEventListener('change', () => syncNewChatDefaultsForProject($('ns-project').value));
+  $('ns-membership').addEventListener('change', () => {
+    $('ns-custom-box').hidden = $('ns-membership').value !== 'custom';
   });
   $('ns-cancel').addEventListener('click', () => $('new-session-dialog').close());
-  $('new-session-form').addEventListener('submit', (e) => {
+  $('new-session-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const proj = $('ns-project').value.trim();
-    const tid = $('ns-thread').value.trim();
-    if (!proj || !tid) { $('ns-error').textContent = 'Project and session ID are required.'; return; }
-    $('comp-to').value = $('ns-to').value || 'all';
-    $('new-session-dialog').close();
-    selectConversation(proj, tid, true);
-    compBody.focus();
+    const title = $('ns-title').value.trim();
+    if (!proj || !title) { $('ns-error').textContent = 'Project and chat title are required.'; return; }
+    const membership = $('ns-membership').value;
+    const payload = { title, membership, autonomy: 'auto' };
+    if (membership === 'custom') {
+      payload.participants = [...$('ns-custom-box').querySelectorAll('input[type="checkbox"]:checked')].map((cb) => cb.value);
+    }
+    try {
+      const created = await api(`./api/projects/${encodeURIComponent(proj)}/threads`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      $('comp-to').value = $('ns-to').value || 'all';
+      $('new-session-dialog').close();
+      await refreshAll();
+      selectConversation(proj, created.thread_id, true);
+      compBody.focus();
+    } catch (err) {
+      $('ns-error').textContent = err.message;
+    }
+  });
+
+  $('add-project-btn').addEventListener('click', openAddProjectDialog);
+  $('show-archived-projects').addEventListener('change', renderProjectsView);
+  $('ap-tab-browse').addEventListener('click', () => setAddProjectMode('workspace'));
+  $('ap-tab-discussion').addEventListener('click', () => setAddProjectMode('discussion'));
+  $('ap-search').addEventListener('input', renderAddProjectCatalog);
+  $('ap-refresh-btn').addEventListener('click', async () => {
+    $('ap-error').textContent = '';
+    try {
+      catalogCache = await api('./api/catalog');
+      renderAddProjectCatalog();
+    } catch (err) { $('ap-error').textContent = err.message; }
+  });
+  $('ap-cancel').addEventListener('click', () => $('add-project-dialog').close());
+  $('add-project-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('ap-error').textContent = '';
+    const title = $('ap-title').value.trim();
+    if (!title) { $('ap-error').textContent = 'Display title is required.'; return; }
+    const teamData = getAddTeamValues();
+    const payload = { kind: addProjectMode, title, ...teamData };
+    if (addProjectMode === 'workspace') {
+      if (!selectedDiscovered) { $('ap-error').textContent = 'Select a discovered Mac project first.'; return; }
+      payload.slug = selectedDiscovered.slug;
+      payload.host = selectedDiscovered.host;
+    } else {
+      const rawSlug = $('ap-slug').value.trim();
+      if (rawSlug) payload.slug = rawSlug;
+    }
+    $('ap-submit').disabled = true;
+    try {
+      const reg = await api('./api/projects/register', { method: 'POST', body: JSON.stringify(payload) });
+      $('add-project-dialog').close();
+      await refreshAll();
+      switchView('projects');
+      if (reg && reg.slug) currentProject = reg.slug;
+    } catch (err) {
+      $('ap-error').textContent = err.message;
+    } finally {
+      $('ap-submit').disabled = false;
+    }
+  });
+
+  $('ps-cancel').addEventListener('click', () => $('project-settings-dialog').close());
+  $('project-settings-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!editingProject) return;
+    $('ps-error').textContent = '';
+    const teamData = getEditTeamValues();
+    $('ps-save').disabled = true;
+    try {
+      await api(`./api/projects/${encodeURIComponent(editingProject.slug)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: $('ps-title').value.trim(),
+          archived: $('ps-archived').checked,
+          ...teamData,
+        }),
+      });
+      $('project-settings-dialog').close();
+      await refreshAll();
+    } catch (err) {
+      $('ps-error').textContent = err.message;
+    } finally {
+      $('ps-save').disabled = false;
+    }
+  });
+  $('ps-remove').addEventListener('click', async () => {
+    if (!editingProject) return;
+    if (!confirm(`Remove "${editingProject.title || editingProject.slug}" from Agent Hub?\n\nYour files on the Mac and message history will NOT be deleted.`)) return;
+    try {
+      await api(`./api/projects/${encodeURIComponent(editingProject.slug)}`, { method: 'DELETE' });
+      $('project-settings-dialog').close();
+      await refreshAll();
+    } catch (err) {
+      $('ps-error').textContent = err.message;
+    }
   });
 
   $('log-project-select').addEventListener('change', (e) => { logProject = e.target.value; writeRoute(true); loadLogs(); });
@@ -1186,7 +2128,8 @@
 
   window.addEventListener('hashchange', () => {
     const r = parseRoute();
-    if (r.project) currentProject = r.project;
+    if (r.view === 'projects') selectedProjectDetail = r.project || '';
+    if (r.project && r.view !== 'projects') currentProject = r.project;
     if (r.thread) activeThread = r.thread;
     if (r.view === 'log' && r.project) logProject = r.project;
     switchView(r.view, false);
@@ -1197,7 +2140,8 @@
 
   // Boot
   const initial = parseRoute();
-  if (initial.project) currentProject = initial.project;
+  if (initial.view === 'projects') selectedProjectDetail = initial.project || '';
+  if (initial.project && initial.view !== 'projects') currentProject = initial.project;
   if (initial.thread) activeThread = initial.thread;
   if (initial.view === 'log' && initial.project) logProject = initial.project;
   switchView(initial.view, false);

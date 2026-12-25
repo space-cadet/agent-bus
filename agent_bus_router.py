@@ -20,11 +20,12 @@ DEFAULT = {
 MODES = ("auto", "ask", "manual")
 MEMBERSHIP_MODES = ("inherit", "custom", "all")
 PROJECT_KINDS = ("workspace", "discussion")
-WORKSPACE_MODES = ("chat_only", "read_only")
+WORKSPACE_MODES = ("chat_only", "read_only", "read_write")
+WORKSPACE_RANK = {"chat_only": 0, "read_only": 1, "read_write": 2}
 POLICY_KEYS = set(DEFAULT.keys()) | {"title", "membership"}
 TTL = 90
 HOST_TTL = 180
-LEASE = 120
+LEASE = 240
 
 
 def clean_title(value):
@@ -97,8 +98,11 @@ class Router:
             CREATE TABLE IF NOT EXISTS projects(
                 slug TEXT PRIMARY KEY, title TEXT, host TEXT, kind TEXT,
                 archived INTEGER, team TEXT, auth TEXT,
-                created REAL, updated REAL);
+                created REAL, updated REAL, removed INTEGER NOT NULL DEFAULT 0);
             """)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(projects)")}
+            if "removed" not in cols:
+                c.execute("ALTER TABLE projects ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")
             # Establish the first installation boundary without waking historical chats.
             for project in projects:
                 if not c.execute(
@@ -248,11 +252,51 @@ class Router:
             "updated_at": row["updated"],
         }
 
+    @classmethod
+    def _unregistered_project_meta(cls, c, slug, now=None):
+        now_t = time.time() if now is None else now
+        rows = c.execute(
+            """SELECT hc.host, hc.name, hc.indicators, hc.available, hc.max_mode, h.seen
+               FROM host_catalog hc
+               LEFT JOIN hosts h ON h.id = hc.host
+               WHERE hc.slug=?
+               ORDER BY hc.available DESC, h.seen DESC
+               LIMIT 1""",
+            (slug,),
+        ).fetchall()
+        if not rows:
+            return None
+        r = rows[0]
+        host_online = bool(r["seen"] is not None and cls._host_online(r["seen"], now_t))
+        return {
+            "slug": slug,
+            "title": slug,
+            "host": r["host"],
+            "kind": "workspace",
+            "archived": False,
+            "default_team": [],
+            "workspace_auth": {},
+            "available": bool(r["available"]) and host_online,
+            "host_online": host_online,
+            "max_mode": r["max_mode"] or "read_only",
+            "indicators": json.loads(r["indicators"]) if r["indicators"] else {},
+            "registered": False,
+        }
+
     def get_project(self, slug):
         name(slug)
         with self.db(write=False) as c:
-            row = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
+            row = c.execute(
+                "SELECT * FROM projects WHERE slug=? AND removed=0", (slug,)
+            ).fetchone()
             return self._project_row_to_dict(c, row)
+
+    def removed_projects(self):
+        with self.db(write=False) as c:
+            return {
+                r["slug"]
+                for r in c.execute("SELECT slug FROM projects WHERE removed=1")
+            }
 
     def catalog(self):
         now = time.time()
@@ -272,7 +316,7 @@ class Router:
                 hosts_map[h["id"]] = info
                 hosts_out.append(info)
 
-            reg_rows = list(c.execute("SELECT * FROM projects ORDER BY slug"))
+            reg_rows = list(c.execute("SELECT * FROM projects WHERE removed=0 ORDER BY slug"))
             reg_slugs = {r["slug"] for r in reg_rows}
             projects_out = [self._project_row_to_dict(c, r, now) for r in reg_rows]
 
@@ -317,8 +361,8 @@ class Router:
             require(m in WORKSPACE_MODES, "Invalid workspace_auth mode")
             if kind == "discussion" and m != "chat_only":
                 raise ValueError("Discussion-only projects cannot grant workspace access")
-            if m == "read_only" and host_max_mode == "chat_only":
-                raise ValueError("Host capability ceiling does not allow read_only")
+            if WORKSPACE_RANK[m] > WORKSPACE_RANK.get(host_max_mode, 1):
+                raise ValueError(f"Host capability ceiling ({host_max_mode}) does not allow {m}")
             clean_auth[a] = m
         return clean_team, clean_auth
 
@@ -349,7 +393,9 @@ class Router:
                 team = data.get("default_team", [])
                 raw_auth = data.get("workspace_auth")
                 if raw_auth is None:
-                    default_mode = "read_only" if host_max == "read_only" else "chat_only"
+                    # Newly registered workspace projects default safely to read_only (capped by host ceiling),
+                    # never read_write until explicitly enabled by the user.
+                    default_mode = "read_only" if WORKSPACE_RANK.get(host_max, 0) >= WORKSPACE_RANK["read_only"] else "chat_only"
                     raw_auth = {a: default_mode for a in (team if isinstance(team, list) else [])}
                 clean_team, clean_auth = self._validate_team_and_auth(team, raw_auth, kind, host_max)
             else:
@@ -360,14 +406,25 @@ class Router:
                 team = data.get("default_team", [])
                 raw_auth = data.get("workspace_auth") or {}
                 clean_team, clean_auth = self._validate_team_and_auth(team, raw_auth, kind, "chat_only")
+            existing = c.execute(
+                "SELECT removed FROM projects WHERE slug=?", (slug,)
+            ).fetchone()
             require(
-                not c.execute("SELECT 1 FROM projects WHERE slug=?", (slug,)).fetchone(),
+                not existing or int(existing["removed"]) == 1,
                 "Project already registered",
             )
-            c.execute(
-                "INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?)",
-                (slug, title, host, kind, 0, json.dumps(clean_team), json.dumps(clean_auth), now, now),
-            )
+            if existing:
+                c.execute(
+                    """UPDATE projects
+                       SET title=?, host=?, kind=?, archived=0, team=?, auth=?, updated=?, removed=0
+                       WHERE slug=?""",
+                    (title, host, kind, json.dumps(clean_team), json.dumps(clean_auth), now, slug),
+                )
+            else:
+                c.execute(
+                    "INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?,0)",
+                    (slug, title, host, kind, 0, json.dumps(clean_team), json.dumps(clean_auth), now, now),
+                )
             row = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
             return self._project_row_to_dict(c, row, now)
 
@@ -378,7 +435,9 @@ class Router:
         require(not patch.keys() - allowed, "Unknown project field")
         now = time.time()
         with self.db() as c:
-            row = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
+            row = c.execute(
+                "SELECT * FROM projects WHERE slug=? AND removed=0", (slug,)
+            ).fetchone()
             if not row:
                 raise LookupError(f"Project not registered: {slug}")
             title = row["title"]
@@ -413,8 +472,17 @@ class Router:
 
     def unregister_project(self, slug):
         name(slug)
+        now = time.time()
         with self.db() as c:
-            cur = c.execute("DELETE FROM projects WHERE slug=?", (slug,))
+            # Tombstone the registration instead of deleting the row so routing stays
+            # suspended, legacy workspace fallbacks cannot re-enable read access, and
+            # the removed project does not reappear in Hub as a legacy project.
+            cur = c.execute(
+                """UPDATE projects
+                   SET removed=1, archived=1, team='[]', auth='{}', updated=?
+                   WHERE slug=? AND removed=0""",
+                (now, slug),
+            )
             return {"ok": True, "slug": slug, "removed": cur.rowcount > 0, "files_untouched": True}
 
     @staticmethod
@@ -458,7 +526,11 @@ class Router:
         with self.db() as c:
             if self.has_explicit_policy(c, project, tid) or self._thread_has_messages(project, tid):
                 raise ValueError("Thread already exists")
-            is_reg = bool(c.execute("SELECT 1 FROM projects WHERE slug=?", (project,)).fetchone())
+            is_reg = bool(
+                c.execute(
+                    "SELECT 1 FROM projects WHERE slug=? AND removed=0", (project,)
+                ).fetchone()
+            )
             policy = self._build_room_policy(is_reg, data)
             c.execute(
                 "INSERT INTO policies VALUES(?,?,?)",
@@ -472,7 +544,9 @@ class Router:
         with self.db() as c:
             if self.has_explicit_policy(c, project, room):
                 return False
-            if not c.execute("SELECT 1 FROM projects WHERE slug=?", (project,)).fetchone():
+            if not c.execute(
+                "SELECT 1 FROM projects WHERE slug=? AND removed=0", (project,)
+            ).fetchone():
                 return False
             policy = self._build_room_policy(True, {"title": title})
             c.execute(
@@ -482,10 +556,21 @@ class Router:
             return True
 
     @staticmethod
+    def _is_project_removed(c, project):
+        row = c.execute(
+            "SELECT removed FROM projects WHERE slug=?", (project,)
+        ).fetchone()
+        return bool(row and int(row["removed"]) == 1)
+
+    @staticmethod
     def _effective_members(c, project, policy, eligible_agents):
+        if Router._is_project_removed(c, project):
+            return set()
         mode = policy.get("membership")
         if mode == "inherit":
-            row = c.execute("SELECT team FROM projects WHERE slug=?", (project,)).fetchone()
+            row = c.execute(
+                "SELECT team FROM projects WHERE slug=? AND removed=0", (project,)
+            ).fetchone()
             return set(json.loads(row["team"])) if row else set()
         if mode == "custom":
             return set(policy.get("participants") or [])
@@ -498,17 +583,27 @@ class Router:
     @staticmethod
     def _workspace_access_for(c, project, agent, host):
         row = c.execute(
-            "SELECT kind, host, auth FROM projects WHERE slug=?", (project,)
+            "SELECT kind, host, auth, removed FROM projects WHERE slug=?", (project,)
         ).fetchone()
         if not row:
             return None
-        if row["kind"] != "workspace":
+        if int(row["removed"]) == 1 or row["kind"] != "workspace":
             return "chat_only"
         # Bind workspace authorization strictly to the project's registered host.
         if not row["host"] or row["host"] != host:
             return "chat_only"
         auth = json.loads(row["auth"])
-        return auth.get(agent, "chat_only")
+        requested = auth.get(agent, "chat_only")
+        if requested not in WORKSPACE_RANK:
+            return "chat_only"
+        crow = c.execute(
+            "SELECT max_mode FROM host_catalog WHERE host=? AND slug=?",
+            (row["host"], project),
+        ).fetchone()
+        ceiling = crow["max_mode"] if crow and crow["max_mode"] in WORKSPACE_RANK else "read_only"
+        if WORKSPACE_RANK[requested] > WORKSPACE_RANK[ceiling]:
+            return ceiling
+        return requested
 
     def register(self, data, iid=None):
         with self.db() as c:
@@ -780,6 +875,8 @@ class Router:
                 return
             for r in rows:
                 project, room = r["project"], r["room"]
+                if self._is_project_removed(c, project):
+                    continue
                 explicit = project in info["projects"]
                 if (not explicit and not wildcard) or (project, room) in busy:
                     continue
@@ -897,8 +994,14 @@ class Router:
         project = board["project"]
         self.sync(project)
         with self.db(write=False) as c:
-            row = c.execute("SELECT * FROM projects WHERE slug=?", (project,)).fetchone()
-            board["project_meta"] = self._project_row_to_dict(c, row)
+            row = c.execute(
+                "SELECT * FROM projects WHERE slug=? AND removed=0", (project,)
+            ).fetchone()
+            board["project_meta"] = (
+                self._project_row_to_dict(c, row)
+                if row
+                else self._unregistered_project_meta(c, project)
+            )
             roster = list(self.roster(c))
             eligible = {
                 i["agent"]

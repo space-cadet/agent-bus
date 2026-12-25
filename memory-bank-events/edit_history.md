@@ -2,6 +2,80 @@
 
 # Edit History
 
+- **2026-12-25 17:38:10 GMT+5:30** (evening) [T11]: Fixed single-line display-math hang and added file:// / local-path Markdown file chips in ChatHtml.kt and hub.js; exposed Mac-discovered workspace metadata for unregistered legacy projects in /api/overview and /board; added 1-tap [Chat | Read | Write] Ui.AccessPicker in Android Project Workspace and in-chat settings dialog plus Web Hub Project Workspace and chat Inspector parity; updated all 5 knowledge-layer docs. 54/54 Python tests and 4/4 Android JVM tests passing; VPS (hub.js?v=13) and Android APK deployed.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_host.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ChatHtml.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Ui.kt`
+  - Modified: `android/app/src/test/java/dev/agentbus/hub/HubClientTest.kt`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Modified: `memory-bank/implementation-details/remote-workspace-roadmap.md`
+  - Modified: `memory-bank/systemPatterns.md`
+  - Modified: `memory-bank/techContext.md`
+  - Modified: `tests/test_bridge.py`
+  - Modified: `tests/test_host.py`
+  - Modified: `tests/test_router.py`
+- **2026-12-25 17:14:13 GMT+5:30** (evening) [T11]: Addressed all 4 user feedback items across backend, Web Hub, and Android (53/53 Python tests, 4/4 Android JVM tests, node --check OK, Gradle BUILD SUCCESSFUL): (1) XSS-safe DOM Markdown + KaTeX rendering in both ChatHtml.kt and hub/hub.js + hub/hub.css (headings, bold/italic/strikethrough, fenced code blocks, lists, blockquotes, tables, safe http(s) links, math, @mentions), (2) dedicated Project Workspace detail view in Web Hub and Android showing all project chats + inline Team & Permissions editor instead of jumping straight to one chat, (3) replaced confusing top-level Sessions tab with Agents tab (Chats | Projects | Agents) showing live agents/hosts/assigned projects while tucking legacy manual heartbeat controls below only when active, (4) added read_write permission level across agent_bus_host.py (set-ceiling CLI), agent_bus_router.py (ceiling clamping, safe read_only default on new registrations), agent_bus_bridge.py (workspace-confined Edit/Write for Claude --restricted --permission-mode acceptEdits, Codex --sandbox workspace-write, Neon agy --mode accept-edits verified in temp sandbox, plus auto session invalidation on every grant/retract), and 3-way Chat only / Read / Write controls in Web Hub & Android. Deployed live to VPS + Mac (deepak-mac ceiling set to read_write).
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_host.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ChatHtml.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/test/java/dev/agentbus/hub/HubClientTest.kt`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Modified: `tests/test_bridge.py`
+  - Modified: `tests/test_host.py`
+  - Modified: `tests/test_router.py`
+- **2026-12-25 16:36:25 GMT+5:30** (afternoon) [T11]: Verified Neon responding live after bumping router LEASE to 240s, neon --print-timeout to 180s + --effort medium, and parallel read_file guidance (closed T9). Resolved all 6 Astra round-2 review findings with regression tests (52/52 Python tests, 4/4 Android JVM tests, node --check OK): (1) retain disappeared/renamed slugs in agent_bus_host.py as available=False before assigning new slugs + forget-project CLI, (2-3) tombstone removed projects in routing.sqlite (removed=1) suspending routing, blocking legacy workspace fallback, hiding from /api/overview while preserving bus.sqlite and allowing clean re-registration, (4) dynamic project-aware default membership (inherit for registered, all for legacy) + custom team pre-selection on both Web Hub and Android (RoomDefaults), (5) Show archived toggle in Android Projects tab, (6) Web Hub respects empty effective_participants instead of falling back to past senders. Redeployed backend + Web Hub (hub.js?v=9) to VPS, restarted Mac host LaunchAgent, and installed updated Android APK on 192.168.0.9:42337.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_host.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/test/java/dev/agentbus/hub/HubClientTest.kt`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Modified: `tests/test_host.py`
+  - Modified: `tests/test_router.py`
+- **2026-12-25 16:21:01 GMT+5:30** (afternoon) [T11]: Deployed T10 (8476465) live to VPS (rollout-20261225-t10/ backup) and installed Mac LaunchAgent dev.agentbus.host.agent-bus (host_id=deepak-mac, 155 discovered projects synced with zero leaked host paths; restarted neon/claude/codex adapters). Implemented and deployed T11a-T11b Web Hub UI (hub/index.html, hub/hub.css?v=7, hub/hub.js?v=8; node --check OK) with Projects tab, host health strip, searchable Mac project catalog browser, discussion-only project creation, project team & Read/Chat-only settings, titled chat creation, explicit inherit/custom/all room policies, and workspace unavailability banner. Implemented T11c Android app parity (Models.kt, BusCache.kt, AgentBusClient.kt, MainActivity.kt, ProjectActivity.kt, HubClientTest.kt) — testDebugUnitTest, lintVitalRelease, assembleDebug, and assembleRelease all passed; ADB to 192.168.0.9:42337 returned No route to host.
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/test/java/dev/agentbus/hub/HubClientTest.kt`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
 - **2026-12-25 16:11:46 GMT+5:30** (afternoon) [T10]: Resolved all 6 Astra T10 review findings with regression tests (50/50 tests passing): (1) two-pass slug reservation in agent_bus_host.py so new earlier-root projects never steal existing slugs, (2) symlink skip + root containment check during automatic discovery, (3) preserve VPS bus.sqlite on DELETE /api/projects/{slug} and return 404 when unregistered, (4) bind workspace authorization strictly to the project's registered host in Router._workspace_access_for(), (5) reject duplicate create_thread (policy or existing messages) with 409 Conflict, (6) unify room-policy builder and treat explicit empty participants: [] as membership='custom'. Also fixed latent SQLite WAL/init_db concurrency race in agent_bus_mcp.py (10/10 concurrent token stress runs passing).
   - Modified: `agent_bus_bridge.py`
   - Modified: `agent_bus_mcp.py`

@@ -8,12 +8,18 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -22,7 +28,9 @@ import dev.agentbus.hub.Ui.add
 class MainActivity : Activity() {
     private data class ChatEntry(
         val project: String,
+        val projectTitle: String,
         val threadId: String,
+        val title: String,
         val count: Int,
         val latestFrom: String,
         val latestPreview: String,
@@ -36,11 +44,13 @@ class MainActivity : Activity() {
     private lateinit var agentsLine: TextView
     private lateinit var attentionBox: LinearLayout
     private lateinit var tabChats: TextView
-    private lateinit var tabSessions: TextView
     private lateinit var tabProjects: TextView
+    private lateinit var tabAgents: TextView
     private lateinit var listBox: LinearLayout
 
     private var activeTab = "chats"
+    private var showArchivedProjects = false
+    private var selectedProjectSlug: String? = null
     private var lastSnapshot: OverviewSnapshot? = null
     private var chatEntries: List<ChatEntry> = emptyList()
     private var didInitialSync = false
@@ -97,11 +107,11 @@ class MainActivity : Activity() {
             }
         }
         tabChats = makeTab("Chats") { activeTab = "chats"; renderCurrentTab() }
-        tabSessions = makeTab("Sessions") { activeTab = "sessions"; renderCurrentTab() }
         tabProjects = makeTab("Projects") { activeTab = "projects"; renderCurrentTab() }
+        tabAgents = makeTab("Agents") { activeTab = "agents"; renderCurrentTab() }
         tabBar.addView(tabChats, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        tabBar.addView(tabSessions, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         tabBar.addView(tabProjects, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        tabBar.addView(tabAgents, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         contentBox.add(tabBar, top = 12)
 
         listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -158,6 +168,16 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (activeTab == "projects" && selectedProjectSlug != null) {
+            selectedProjectSlug = null
+            renderCurrentTab()
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -198,23 +218,29 @@ class MainActivity : Activity() {
     private fun loadAllChats(snap: OverviewSnapshot): List<ChatEntry> {
         val entries = mutableListOf<ChatEntry>()
         for (p in snap.projects) {
+            if (p.archived) continue
             val board = AgentBusClient.fetchBoard(applicationContext, p.slug).getOrNull() ?: continue
             val grouped = board.messages.groupBy { it.threadId }
-            for ((tid, msgs) in grouped) {
-                val latest = msgs.maxByOrNull { it.id } ?: continue
+            val allThreadIds = (grouped.keys + board.threads).distinct()
+            for (tid in allThreadIds) {
+                val msgs = grouped[tid].orEmpty()
+                val latest = msgs.maxByOrNull { it.id }
+                val title = board.threadTitles[tid]?.ifBlank { tid } ?: tid
                 entries.add(
                     ChatEntry(
                         project = p.slug,
+                        projectTitle = p.title.ifBlank { p.slug },
                         threadId = tid,
+                        title = title,
                         count = msgs.size,
-                        latestFrom = latest.from,
-                        latestPreview = latest.subject.ifBlank { latest.body },
-                        latestAt = latest.createdAt,
+                        latestFrom = latest?.from.orEmpty(),
+                        latestPreview = latest?.subject?.ifBlank { latest.body } ?: "New empty conversation",
+                        latestAt = latest?.createdAt.orEmpty(),
                     )
                 )
             }
         }
-        return entries.sortedByDescending { it.latestAt }
+        return entries.sortedWith(compareByDescending<ChatEntry> { it.latestAt }.thenBy { it.title })
     }
 
     private fun render(snap: OverviewSnapshot?) {
@@ -286,21 +312,22 @@ class MainActivity : Activity() {
         }
 
         tabChats.text = "Chats (${chatEntries.size})"
-        tabSessions.text = "Sessions (${snap.sessions.size})"
-        tabProjects.text = "Projects (${snap.projects.size})"
+        tabProjects.text = "Projects (${snap.projects.count { !it.archived }})"
+        val agentCount = if (snap.instances.isNotEmpty()) snap.instances.size else snap.connectedAgents.size
+        tabAgents.text = "Agents ($agentCount)"
         renderCurrentTab()
     }
 
     private fun renderCurrentTab() {
         val snap = lastSnapshot ?: return
         styleTab(tabChats, activeTab == "chats")
-        styleTab(tabSessions, activeTab == "sessions")
         styleTab(tabProjects, activeTab == "projects")
+        styleTab(tabAgents, activeTab == "agents")
         listBox.removeAllViews()
         when (activeTab) {
             "chats" -> renderChats(snap)
-            "sessions" -> renderSessions(snap)
-            else -> renderProjects(snap)
+            "projects" -> renderProjects(snap)
+            else -> renderAgents(snap)
         }
     }
 
@@ -325,13 +352,14 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     addView(
-                        Ui.text(context, c.threadId, 15f, bold = true, maxLines = 1),
+                        Ui.text(context, c.title, 15f, bold = true, maxLines = 1),
                         LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
                     )
-                    addView(Ui.pill(context, c.project, R.color.app_accent))
+                    addView(Ui.pill(context, c.projectTitle, R.color.app_accent))
                 }
                 add(topRow)
-                add(Ui.text(context, "${c.latestFrom}: ${c.latestPreview}", 12.5f, R.color.app_dim, maxLines = 1), top = 5)
+                val previewLine = if (c.latestFrom.isNotBlank()) "${c.latestFrom}: ${c.latestPreview}" else c.latestPreview
+                add(Ui.text(context, previewLine, 12.5f, R.color.app_dim, maxLines = 1), top = 5)
                 val ts = fmtRelativeIso(c.latestAt)
                 val foot = if (ts.isNotBlank()) "${c.count} msg${if (c.count == 1) "" else "s"} · $ts" else "${c.count} msg${if (c.count == 1) "" else "s"}"
                 add(Ui.text(context, foot, 11f, R.color.app_dim), top = 4)
@@ -341,11 +369,79 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderSessions(snap: OverviewSnapshot) {
-        if (snap.sessions.isEmpty()) {
-            listBox.add(Ui.card(this).apply { add(Ui.text(context, "No ongoing sessions reported yet.", 13f, R.color.app_dim)) })
-            return
+    private fun renderAgents(snap: OverviewSnapshot) {
+        if (snap.instances.isNotEmpty()) {
+            for (inst in snap.instances) {
+                val statusLabel = when {
+                    !inst.online -> "OFFLINE"
+                    inst.wakeMode == "email" -> "ON WAKE"
+                    else -> "ONLINE"
+                }
+                val statusColor = when {
+                    !inst.online -> R.color.app_dim
+                    inst.wakeMode == "email" -> R.color.app_amber
+                    else -> R.color.app_green
+                }
+                val assigned = snap.projects.filter { !it.archived && inst.agent in it.defaultTeam }
+                val card = Ui.card(this).apply {
+                    val topRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(
+                            Ui.text(context, inst.agent, 15f, bold = true, maxLines = 1),
+                            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
+                        )
+                        addView(Ui.pill(context, statusLabel, statusColor))
+                    }
+                    add(topRow)
+                    val hostMeta = listOfNotNull(
+                        inst.location.ifBlank { null },
+                        inst.wakeMode.ifBlank { null }?.let { "wake: $it" },
+                        inst.autonomy.ifBlank { null }?.let { "autonomy: $it" },
+                    ).joinToString(" · ")
+                    add(Ui.text(context, hostMeta.ifBlank { inst.instanceId }, 12f, R.color.app_dim, maxLines = 1), top = 4)
+                    if (assigned.isNotEmpty()) {
+                        val projStr = assigned.joinToString(", ") { p ->
+                            val m = when (p.workspaceAuth[inst.agent]) {
+                                "read_write" -> "✎ Write"
+                                "read_only" -> "Read"
+                                else -> "Chat"
+                            }
+                            "${p.title.ifBlank { p.slug }} ($m)"
+                        }
+                        add(Ui.text(context, "Projects: $projStr", 12.5f, R.color.app_text, maxLines = 2), top = 5)
+                    }
+                }
+                listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
+            }
+        } else if (snap.connectedAgents.isNotEmpty()) {
+            for (a in snap.connectedAgents) {
+                val card = Ui.card(this).apply {
+                    val topRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(
+                            Ui.text(context, a.agent, 15f, bold = true, maxLines = 1),
+                            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+                        )
+                        addView(Ui.pill(context, if (a.online) "ONLINE" else "SEEN", if (a.online) R.color.app_green else R.color.app_dim))
+                    }
+                    add(topRow)
+                    add(Ui.text(context, "${a.lastAction} · ${a.lastProject}", 12f, R.color.app_dim, maxLines = 1), top = 4)
+                }
+                listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
+            }
+        } else {
+            listBox.add(Ui.card(this).apply { add(Ui.text(context, "No agents connected yet.", 13f, R.color.app_dim)) })
         }
+
+        if (snap.sessions.isNotEmpty()) {
+            listBox.add(Ui.text(this, "ACTIVE BACKGROUND HEARTBEATS", 11.5f, R.color.app_dim, bold = true), top = 14)
+            renderManualSessions(snap)
+        }
+    }
+
+    private fun renderManualSessions(snap: OverviewSnapshot) {
         for (s in snap.sessions) {
             val border = when {
                 s.state == "blocked" -> R.color.app_red
@@ -397,41 +493,581 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun knownAgents(): List<String> {
+        val set = linkedSetOf<String>()
+        lastSnapshot?.instances?.forEach { if (it.agent.isNotBlank()) set.add(it.agent.lowercase()) }
+        lastSnapshot?.connectedAgents?.forEach { if (it.agent.isNotBlank()) set.add(it.agent.lowercase()) }
+        lastSnapshot?.projects?.forEach { p ->
+            p.defaultTeam.forEach { set.add(it.lowercase()) }
+            p.workspaceAuth.keys.forEach { set.add(it.lowercase()) }
+        }
+        set.remove("deepak")
+        set.remove("all")
+        if (set.isEmpty()) set.addAll(listOf("claude", "codex", "neon"))
+        return set.sorted()
+    }
+
+    private fun hostMaxModeFor(hostId: String, projectMaxMode: String = ""): String {
+        if (projectMaxMode == "read_write" || projectMaxMode == "read_only" || projectMaxMode == "chat_only") {
+            return projectMaxMode
+        }
+        return lastSnapshot?.hosts?.firstOrNull { it.hostId == hostId }?.maxMode ?: "read_only"
+    }
+
+    private fun accessLabel(mode: String?): String = when (mode) {
+        "read_write" -> "✎ Write"
+        "read_only" -> "Read"
+        else -> "Chat"
+    }
+
     private fun renderProjects(snap: OverviewSnapshot) {
-        if (snap.projects.isEmpty()) {
-            listBox.add(Ui.card(this).apply { add(Ui.text(context, "No projects yet.", 13f, R.color.app_dim)) })
+        val selSlug = selectedProjectSlug
+        if (selSlug != null) {
+            val target = snap.projects.firstOrNull { it.slug == selSlug }
+            if (target != null) {
+                renderProjectWorkspace(snap, target)
+                return
+            }
+            selectedProjectSlug = null
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val hostSummary = if (snap.hosts.isNotEmpty()) {
+                snap.hosts.joinToString(" · ") {
+                    "${if (it.online) "●" else "○"} ${it.label} (${snap.discoveredCount})"
+                }
+            } else {
+                "No host connected"
+            }
+            addView(
+                Ui.text(context, hostSummary, 12f, R.color.app_dim, maxLines = 1),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
+            )
+            addView(Ui.button(context, "+ Add project", primary = true) { showAddProjectChoiceDialog() })
+        }
+        listBox.add(topBar)
+
+        val archivedCount = snap.projects.count { it.archived }
+        if (archivedCount > 0 || showArchivedProjects) {
+            val archToggle = CheckBox(this).apply {
+                text = "Show archived ($archivedCount)"
+                setTextColor(getColor(R.color.app_dim))
+                textSize = 12.5f
+                isChecked = showArchivedProjects
+                setOnCheckedChangeListener { _, checked ->
+                    showArchivedProjects = checked
+                    renderCurrentTab()
+                }
+            }
+            listBox.add(archToggle, top = 4)
+        }
+
+        val visible = RoomDefaults.visibleProjects(snap.projects, showArchivedProjects)
+        if (visible.isEmpty()) {
+            listBox.add(
+                Ui.card(this).apply {
+                    add(Ui.text(context, "No active projects yet. Tap \"+ Add project\" to browse Mac projects or create a discussion project.", 13f, R.color.app_dim))
+                },
+                top = 8,
+            )
             return
         }
-        for (p in snap.projects) {
-            val badgeLabel = when {
+        for (p in visible) {
+            val chatCount = chatEntries.count { it.project == p.slug }
+            val statusLabel = when {
+                p.archived -> "archived"
+                p.registered && p.kind == "workspace" && !p.available -> if (p.hostOnline) "unmounted" else "host offline"
+                p.registered && p.kind == "workspace" -> "● ${p.host}"
+                p.registered && p.kind == "discussion" -> "discussion"
                 p.blocked > 0 -> "${p.blocked} blocked"
                 p.unread > 0 -> "${p.unread} unread"
-                p.activeSessions > 0 -> "${p.activeSessions} active"
-                else -> "idle"
+                else -> "legacy"
             }
-            val badgeColor = when {
+            val statusColor = when {
+                p.archived -> R.color.app_amber
+                p.registered && p.kind == "workspace" && !p.available -> R.color.app_amber
+                p.registered && p.kind == "workspace" -> R.color.app_green
                 p.blocked > 0 -> R.color.app_red
                 p.unread > 0 -> R.color.app_amber
-                p.activeSessions > 0 -> R.color.app_green
                 else -> R.color.app_dim
             }
             val card = Ui.card(this).apply {
+                alpha = if (p.archived) 0.72f else 1f
                 val topRow = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     addView(
-                        Ui.text(context, p.slug, 15f, bold = true, maxLines = 1),
+                        Ui.text(context, p.title.ifBlank { p.slug }, 15f, bold = true, maxLines = 1),
                         LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
                     )
-                    addView(Ui.pill(context, badgeLabel, badgeColor))
+                    addView(Ui.pill(context, statusLabel, statusColor))
                 }
                 add(topRow)
-                val sub = if (p.latestSubject.isNotBlank()) "${p.latestFrom}: ${p.latestSubject}" else "${p.activeSessions} sessions · ${p.activeLocks} locks"
-                add(Ui.text(context, sub, 12.5f, R.color.app_dim, maxLines = 1), top = 5)
-                setOnClickListener { openChat(p.slug, p.latestThread) }
+                val teamText = if (p.defaultTeam.isNotEmpty()) {
+                    "Team: " + p.defaultTeam.joinToString(", ") { a -> "$a (${accessLabel(p.workspaceAuth[a])})" }
+                } else {
+                    "$chatCount chat${if (chatCount == 1) "" else "s"} · tap to manage"
+                }
+                add(Ui.text(context, teamText, 12.5f, R.color.app_dim, maxLines = 2), top = 5)
+                val foot = "$chatCount chat${if (chatCount == 1) "" else "s"}" +
+                    if (p.unread > 0) " · ${p.unread} unread" else ""
+                add(Ui.text(context, "$foot  ·  Open workspace ›", 11.5f, R.color.app_accent), top = 6)
+                setOnClickListener {
+                    selectedProjectSlug = p.slug
+                    renderCurrentTab()
+                }
             }
-            listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
+            listBox.add(card, top = 8)
         }
+    }
+
+    private fun renderProjectWorkspace(snap: OverviewSnapshot, p: ProjectSummary) {
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(Ui.button(context, "‹ Projects") {
+                selectedProjectSlug = null
+                renderCurrentTab()
+            })
+            addView(
+                Ui.text(context, p.title.ifBlank { p.slug }, 16f, bold = true, maxLines = 1),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                    leftMargin = Ui.dp(context, 10)
+                    rightMargin = Ui.dp(context, 8)
+                },
+            )
+            if (p.registered) {
+                addView(Ui.button(context, "Settings") { showProjectSettingsDialog(p) })
+            }
+        }
+        listBox.add(headerRow)
+
+        val statusDesc = when {
+            !p.registered && p.kind == "workspace" && p.host.isNotBlank() ->
+                "${p.slug} · Matched Mac folder (${p.host}) — tap Save below to manage permissions"
+            !p.registered -> "${p.slug} · Legacy bus project"
+            p.kind == "discussion" -> "${p.slug} · Discussion-only project"
+            p.available -> "${p.slug} · ● Mac (${p.host}) workspace available"
+            p.hostOnline -> "${p.slug} · ⚠ Workspace directory unavailable"
+            else -> "${p.slug} · ○ Host ${p.host} offline"
+        }
+        listBox.add(Ui.text(this, statusDesc, 12f, if (p.kind == "workspace" && !p.available) R.color.app_amber else R.color.app_dim), top = 6)
+
+        // Inline Team & Folder Access editor card (works for both registered AND Mac-matched legacy projects)
+        val hasMacWorkspace = p.kind == "workspace" && p.host.isNotBlank()
+        if (p.registered || hasMacWorkspace) {
+            val agents = knownAgents()
+            val isWs = hasMacWorkspace
+            val allowWrite = isWs && hostMaxModeFor(p.host, p.maxMode) == "read_write"
+            val defaultMacAgents = agents.filter { it in setOf("claude", "codex", "neon") }.ifEmpty { agents }.toSet()
+            val teamChecks = mutableMapOf<String, CheckBox>()
+            val accessPickers = mutableMapOf<String, Ui.AccessPicker>()
+
+            val teamCard = Ui.card(this).apply {
+                add(Ui.text(context, "Folder Access & Team", 14f, bold = true))
+                add(
+                    Ui.text(
+                        context,
+                        when {
+                            !p.registered && isWs ->
+                                "Choose each agent’s folder access (Chat / Read / ✎ Write) and tap Save to link this project to Mac (${p.host})."
+                            isWs ->
+                                "Tap Chat, Read, or ✎ Write per agent. Changing permissions resets that agent’s CLI session."
+                            else ->
+                                "Discussion-only project (no local folder access)."
+                        },
+                        11.5f,
+                        R.color.app_dim,
+                    ),
+                    top = 3,
+                )
+                for (a in agents) {
+                    val row = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val initChecked = if (p.registered) a in p.defaultTeam else a in defaultMacAgents
+                    val initMode = if (p.registered) {
+                        p.workspaceAuth[a] ?: "chat_only"
+                    } else if (initChecked) {
+                        "read_only"
+                    } else {
+                        "chat_only"
+                    }
+                    val cb = CheckBox(context).apply {
+                        text = a
+                        setTextColor(context.getColor(R.color.app_text))
+                        isChecked = initChecked
+                    }
+                    teamChecks[a] = cb
+                    row.addView(cb, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    if (isWs) {
+                        val picker = Ui.accessPicker(context, initMode, allowWrite) { chosen ->
+                            if (chosen != "chat_only" && !cb.isChecked) cb.isChecked = true
+                        }
+                        cb.setOnCheckedChangeListener { _, checked ->
+                            if (checked && picker.mode == "chat_only") picker.setMode("read_only")
+                            if (!checked) picker.setMode("chat_only")
+                        }
+                        accessPickers[a] = picker
+                        row.addView(picker.view, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    }
+                    add(row, top = 6)
+                }
+                val saveBtn = Ui.button(
+                    context,
+                    if (p.registered) "Save team & permissions" else "Enable & save permissions",
+                    primary = true,
+                ) {
+                    val team = agents.filter { teamChecks[it]?.isChecked == true }
+                    val auth = if (isWs) {
+                        agents.associateWith { a -> accessPickers[a]?.mode ?: "chat_only" }
+                    } else emptyMap()
+                    Thread {
+                        val res = if (p.registered) {
+                            AgentBusClient.updateProject(
+                                applicationContext, p.slug, p.title.ifBlank { p.slug }, p.archived, team, if (isWs) auth else null
+                            )
+                        } else {
+                            AgentBusClient.registerProject(
+                                applicationContext, "workspace", p.slug, p.host, p.title.ifBlank { p.slug }, team, auth
+                            )
+                        }
+                        runOnUiThread {
+                            res.onSuccess {
+                                Toast.makeText(this@MainActivity, "Folder permissions saved", Toast.LENGTH_SHORT).show()
+                                syncAndRender()
+                            }.onFailure {
+                                Toast.makeText(this@MainActivity, "Save failed: ${it.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.start()
+                }
+                add(saveBtn, top = 10)
+            }
+            listBox.add(teamCard, top = 10)
+        } else {
+            val linkCard = Ui.card(this).apply {
+                add(Ui.text(context, "Folder Access & Team", 14f, bold = true))
+                add(
+                    Ui.text(
+                        context,
+                        "This legacy project isn’t linked to a discovered Mac folder yet. Browse Mac projects to register its folder and manage Read/Write access.",
+                        12f,
+                        R.color.app_dim,
+                    ),
+                    top = 4,
+                )
+                add(Ui.button(context, "Browse Mac folders", primary = true) { showBrowseMacProjectsDialog() }, top = 8)
+            }
+            listBox.add(linkCard, top = 10)
+        }
+
+        // Chats in this project + New chat button
+        val projChats = chatEntries.filter { it.project == p.slug }
+        val chatsHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                Ui.text(context, "Chats (${projChats.size})", 14f, bold = true),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+            )
+            addView(Ui.button(context, "+ New chat", primary = true) { showNewChatDialog(p.slug) })
+        }
+        listBox.add(chatsHead, top = 14)
+
+        if (projChats.isEmpty()) {
+            listBox.add(
+                Ui.card(this).apply {
+                    add(Ui.text(context, "No chats in this project yet. Tap \"+ New chat\" to start one.", 13f, R.color.app_dim))
+                },
+                top = 8,
+            )
+            return
+        }
+        for (c in projChats) {
+            val card = Ui.card(this).apply {
+                add(Ui.text(context, c.title, 15f, bold = true, maxLines = 1))
+                val previewLine = if (c.latestFrom.isNotBlank()) "${c.latestFrom}: ${c.latestPreview}" else c.latestPreview
+                add(Ui.text(context, previewLine, 12.5f, R.color.app_dim, maxLines = 1), top = 4)
+                val ts = fmtRelativeIso(c.latestAt)
+                val foot = if (ts.isNotBlank()) "${c.count} msg${if (c.count == 1) "" else "s"} · $ts" else "${c.count} msg${if (c.count == 1) "" else "s"}"
+                add(Ui.text(context, foot, 11f, R.color.app_dim), top = 3)
+                setOnClickListener { openChat(p.slug, c.threadId) }
+            }
+            listBox.add(card, top = 8)
+        }
+    }
+
+    private fun showAddProjectChoiceDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Add project")
+            .setItems(arrayOf("Browse existing Mac projects", "Create discussion-only project")) { _, which ->
+                if (which == 0) showBrowseMacProjectsDialog() else showDiscussionProjectDialog()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showBrowseMacProjectsDialog() {
+        val loading = AlertDialog.Builder(this)
+            .setTitle("Mac Projects")
+            .setMessage("Loading discovered projects…")
+            .setCancelable(true)
+            .show()
+        Thread {
+            val res = AgentBusClient.fetchCatalog(applicationContext)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                loading.dismiss()
+                res.onFailure {
+                    Toast.makeText(this, "Catalog load failed: ${it.message}", Toast.LENGTH_LONG).show()
+                }.onSuccess { cat ->
+                    if (cat.discovered.isEmpty()) {
+                        Toast.makeText(this, "No projects discovered by Mac host yet.", Toast.LENGTH_LONG).show()
+                        return@onSuccess
+                    }
+                    showCatalogPickerDialog(cat.discovered)
+                }
+            }
+        }.start()
+    }
+
+    private fun showCatalogPickerDialog(allDiscovered: List<DiscoveredProject>) {
+        val pad = Ui.dp(this, 14)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val search = EditText(this).apply {
+            hint = "Search (e.g. TimesArrow, arxivite, memory)…"
+        }
+        val scroll = ScrollView(this)
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(rows)
+        root.addView(search)
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, Ui.dp(this, 360)).apply { topMargin = Ui.dp(this@MainActivity, 8) })
+
+        var dlg: AlertDialog? = null
+        fun rebuild(q: String) {
+            rows.removeAllViews()
+            val needle = q.trim().lowercase()
+            val matches = allDiscovered.filter { d ->
+                needle.isEmpty() ||
+                    d.name.lowercase().contains(needle) ||
+                    d.slug.lowercase().contains(needle) ||
+                    d.rootLabel.lowercase().contains(needle)
+            }.take(60)
+            if (matches.isEmpty()) {
+                rows.addView(Ui.text(this, "No matching projects.", 13f, R.color.app_dim))
+                return
+            }
+            for (d in matches) {
+                val tags = buildList {
+                    if (d.rootLabel.isNotBlank()) add(d.rootLabel)
+                    if (d.hasMemoryBank) add("MB")
+                    if (d.hasGit) add("git")
+                    if (d.hasLatex) add("LaTeX")
+                    add(if (d.registered) "Registered" else if (d.available) "Available" else "Offline")
+                }.joinToString(" · ")
+                val item = Ui.card(this).apply {
+                    add(Ui.text(context, d.name, 14f, bold = true, maxLines = 1))
+                    add(Ui.text(context, "${d.slug} · $tags", 11.5f, R.color.app_dim, maxLines = 1), top = 2)
+                    alpha = if (d.registered) 0.5f else 1f
+                    setOnClickListener {
+                        if (d.registered) {
+                            Toast.makeText(this@MainActivity, "${d.name} is already registered.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            dlg?.dismiss()
+                            showConfigureRegisterDialog(d)
+                        }
+                    }
+                }
+                rows.add(item, top = 6)
+            }
+        }
+        rebuild("")
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { rebuild(s?.toString().orEmpty()) }
+        })
+        dlg = AlertDialog.Builder(this)
+            .setTitle("Browse Mac projects (${allDiscovered.size})")
+            .setView(root)
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showConfigureRegisterDialog(d: DiscoveredProject) {
+        val agents = knownAgents()
+        val defaultSelected = agents.filter { it in setOf("claude", "codex", "neon") }.ifEmpty { agents }.toSet()
+        val allowWrite = d.maxMode == "read_write"
+        val pad = Ui.dp(this, 16)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        val titleIn = EditText(this).apply { setText(d.name); hint = "Display title" }
+        box.addView(Ui.text(this, "Display title", 12f, R.color.app_dim))
+        box.addView(titleIn)
+        box.addView(Ui.text(this, "Default team & folder access (defaults to Read)", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 4) })
+
+        val teamChecks = mutableMapOf<String, CheckBox>()
+        val accessPickers = mutableMapOf<String, Ui.AccessPicker>()
+        for (a in agents) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val cb = CheckBox(this).apply { text = a; isChecked = a in defaultSelected }
+            val picker = Ui.accessPicker(this, if (a in defaultSelected) "read_only" else "chat_only", allowWrite) { chosen ->
+                if (chosen != "chat_only" && !cb.isChecked) cb.isChecked = true
+            }
+            cb.setOnCheckedChangeListener { _, checked ->
+                if (checked && picker.mode == "chat_only") picker.setMode("read_only")
+                if (!checked) picker.setMode("chat_only")
+            }
+            teamChecks[a] = cb
+            accessPickers[a] = picker
+            row.addView(cb, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(picker.view)
+            box.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = Ui.dp(this@MainActivity, 4) })
+        }
+
+        val scroll = ScrollView(this).apply { addView(box) }
+        AlertDialog.Builder(this)
+            .setTitle("Register ${d.name}")
+            .setView(scroll)
+            .setPositiveButton("Add project") { _, _ ->
+                val title = titleIn.text.toString().trim().ifBlank { d.name }
+                val team = agents.filter { teamChecks[it]?.isChecked == true }
+                val auth = agents.associateWith { a -> accessPickers[a]?.mode ?: "chat_only" }
+                Thread {
+                    val res = AgentBusClient.registerProject(applicationContext, "workspace", d.slug, d.host, title, team, auth)
+                    runOnUiThread {
+                        res.onSuccess {
+                            Toast.makeText(this, "Added $title", Toast.LENGTH_SHORT).show()
+                            selectedProjectSlug = d.slug
+                            syncAndRender()
+                        }.onFailure {
+                            Toast.makeText(this, "Register failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showDiscussionProjectDialog() {
+        val agents = knownAgents()
+        val defaultSelected = agents.filter { it in setOf("claude", "codex", "neon") }.toSet()
+        val pad = Ui.dp(this, 16)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        val titleIn = EditText(this).apply { hint = "e.g. Physics Ideas" }
+        box.addView(Ui.text(this, "Project title", 12f, R.color.app_dim))
+        box.addView(titleIn)
+        box.addView(Ui.text(this, "Default team (discussion-only)", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 4) })
+        val teamChecks = agents.associateWith { a ->
+            CheckBox(this).apply { text = a; isChecked = a in defaultSelected }.also { box.addView(it) }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("New discussion project")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Create") { _, _ ->
+                val title = titleIn.text.toString().trim()
+                if (title.isEmpty()) return@setPositiveButton
+                val team = agents.filter { teamChecks[it]?.isChecked == true }
+                Thread {
+                    val res = AgentBusClient.registerProject(applicationContext, "discussion", null, null, title, team, emptyMap())
+                    runOnUiThread {
+                        res.onSuccess {
+                            Toast.makeText(this, "Created $title", Toast.LENGTH_SHORT).show()
+                            syncAndRender()
+                        }.onFailure {
+                            Toast.makeText(this, "Create failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showProjectSettingsDialog(p: ProjectSummary) {
+        val agents = knownAgents()
+        val isWs = p.kind == "workspace"
+        val allowWrite = isWs && hostMaxModeFor(p.host, p.maxMode) == "read_write"
+        val pad = Ui.dp(this, 16)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        val titleIn = EditText(this).apply { setText(p.title.ifBlank { p.slug }) }
+        val archCheck = CheckBox(this).apply { text = "Archive project"; isChecked = p.archived }
+        box.addView(Ui.text(this, "Display title", 12f, R.color.app_dim))
+        box.addView(titleIn)
+        box.addView(archCheck)
+        box.addView(Ui.text(this, "Default team${if (isWs) " & folder access" else ""}", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 4) })
+
+        val teamChecks = mutableMapOf<String, CheckBox>()
+        val accessPickers = mutableMapOf<String, Ui.AccessPicker>()
+        for (a in agents) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val cb = CheckBox(this).apply { text = a; isChecked = a in p.defaultTeam }
+            teamChecks[a] = cb
+            row.addView(cb, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            if (isWs) {
+                val picker = Ui.accessPicker(this, p.workspaceAuth[a] ?: "chat_only", allowWrite) { chosen ->
+                    if (chosen != "chat_only" && !cb.isChecked) cb.isChecked = true
+                }
+                cb.setOnCheckedChangeListener { _, checked ->
+                    if (checked && picker.mode == "chat_only") picker.setMode("read_only")
+                    if (!checked) picker.setMode("chat_only")
+                }
+                accessPickers[a] = picker
+                row.addView(picker.view)
+            }
+            box.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = Ui.dp(this@MainActivity, 4) })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("${p.title.ifBlank { p.slug }} (${p.slug})")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Save") { _, _ ->
+                val title = titleIn.text.toString().trim().ifBlank { p.slug }
+                val team = agents.filter { teamChecks[it]?.isChecked == true }
+                val auth = if (isWs) {
+                    agents.associateWith { a -> accessPickers[a]?.mode ?: "chat_only" }
+                } else null
+                Thread {
+                    val res = AgentBusClient.updateProject(applicationContext, p.slug, title, archCheck.isChecked, team, auth)
+                    runOnUiThread {
+                        res.onSuccess {
+                            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+                            syncAndRender()
+                        }.onFailure {
+                            Toast.makeText(this, "Save failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+            .setNeutralButton("Remove") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Remove ${p.title.ifBlank { p.slug }}?")
+                    .setMessage("Removes the project from Agent Hub. Your Mac files and message history will NOT be deleted.")
+                    .setPositiveButton("Remove") { _, _ ->
+                        Thread {
+                            val res = AgentBusClient.unregisterProject(applicationContext, p.slug)
+                            runOnUiThread {
+                                res.onSuccess {
+                                    selectedProjectSlug = null
+                                    Toast.makeText(this, "Removed from Hub", Toast.LENGTH_SHORT).show()
+                                    syncAndRender()
+                                }.onFailure {
+                                    Toast.makeText(this, "Remove failed: ${it.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }.start()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun fmtRelativeIso(iso: String): String {
@@ -444,28 +1080,76 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showNewChatDialog() {
-        val projects = lastSnapshot?.projects?.map { it.slug }?.takeIf { it.isNotEmpty() } ?: listOf("agent-bus", "default")
+    private fun showNewChatDialog(presetProject: String = "") {
+        val visible = lastSnapshot?.projects?.filter { !it.archived }.orEmpty()
+        val slugs = visible.map { it.slug }.ifEmpty { listOf("agent-bus", "default") }
+        val labels = visible.map { if (it.title.isNotBlank() && it.title != it.slug) "${it.title} (${it.slug})" else it.slug }
+            .ifEmpty { slugs }
+        val agents = knownAgents()
         val pad = Ui.dp(this, 16)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
         val projSpin = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, projects)
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            val idx = slugs.indexOf(presetProject)
+            if (idx >= 0) setSelection(idx)
         }
-        val threadInput = EditText(this).apply {
-            hint = "Chat / Thread ID"
-            setText("chat-${(System.currentTimeMillis() / 1000L).toString(36).takeLast(4)}")
+        val titleInput = EditText(this).apply { hint = "e.g. Section 10 review" }
+        val memModes = listOf("inherit", "custom", "all")
+        val memLabels = listOf("Use project team (inherit)", "Customize participants", "All eligible agents")
+        val memSpin = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, memLabels)
+        }
+        val customBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val customChecks = agents.associateWith { a ->
+            CheckBox(this).apply { text = a }.also { customBox.addView(it) }
+        }
+        fun applyProjectDefaults(pos: Int) {
+            val selectedProj = visible.getOrNull(pos)
+            val defMem = RoomDefaults.defaultMembership(selectedProj)
+            memSpin.setSelection(memModes.indexOf(defMem).coerceAtLeast(0))
+            val pre = RoomDefaults.defaultCustomParticipants(selectedProj, agents)
+            for ((a, cb) in customChecks) cb.isChecked = a in pre
+            customBox.visibility = if (defMem == "custom") View.VISIBLE else View.GONE
+        }
+        applyProjectDefaults(projSpin.selectedItemPosition.coerceAtLeast(0))
+        projSpin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                applyProjectDefaults(pos)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        memSpin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                customBox.visibility = if (memModes.getOrNull(pos) == "custom") View.VISIBLE else View.GONE
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
         box.addView(Ui.text(this, "Project", 12f, R.color.app_dim))
         box.addView(projSpin)
-        box.addView(Ui.text(this, "Thread ID", 12f, R.color.app_dim))
-        box.addView(threadInput)
+        box.addView(Ui.text(this, "Chat title", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 0) })
+        box.addView(titleInput)
+        box.addView(Ui.text(this, "Participants", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 0) })
+        box.addView(memSpin)
+        box.addView(customBox)
+
         AlertDialog.Builder(this)
             .setTitle("New chat")
-            .setView(box)
-            .setPositiveButton("Open") { _, _ ->
-                val proj = projSpin.selectedItem as String
-                val tid = threadInput.text.toString().trim().ifBlank { "general" }
-                openChat(proj, tid)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Create") { _, _ ->
+                val proj = slugs.getOrElse(projSpin.selectedItemPosition) { slugs.first() }
+                val title = titleInput.text.toString().trim().ifBlank { "New chat" }
+                val membership = memModes.getOrElse(memSpin.selectedItemPosition) { "inherit" }
+                val participants = if (membership == "custom") agents.filter { customChecks[it]?.isChecked == true } else null
+                Thread {
+                    val res = AgentBusClient.createThread(applicationContext, proj, title, membership, participants)
+                    runOnUiThread {
+                        res.onSuccess { tid ->
+                            openChat(proj, tid)
+                        }.onFailure {
+                            Toast.makeText(this, "Create failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
             }
             .setNegativeButton("Cancel", null)
             .show()

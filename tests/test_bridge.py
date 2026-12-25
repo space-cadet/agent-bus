@@ -246,6 +246,36 @@ class BridgeHelpersTests(unittest.TestCase):
             agy_cmd, _, _ = bridge.resolve_session_command(agy_cfg, None, workspace=ws)
             self.assertEqual(agy_cmd[agy_cmd.index("--add-dir") + 1], str(repo))
 
+            # read_write workspace flags for all 3 drivers + host ceiling clamping
+            shared_rw = {
+                "max_mode": "read_write",
+                "projects": {
+                    "rw-proj": {"path": str(repo), "available": True, "max_mode": "read_write"},
+                    "ro-capped": {"path": str(repo), "available": True, "max_mode": "read_only"},
+                },
+            }
+            ws_rw = bridge.resolve_workspace({}, "rw-proj", vps_access="read_write", shared_registry=shared_rw)
+            self.assertEqual(ws_rw, {"path": str(repo), "mode": "read_write", "source": "shared"})
+            ws_clamped = bridge.resolve_workspace({}, "ro-capped", vps_access="read_write", shared_registry=shared_rw)
+            self.assertEqual(ws_clamped, {"path": str(repo), "mode": "read_only", "source": "shared"})
+
+            claude_rw, _, _ = bridge.resolve_session_command(claude_cfg, None, workspace=ws_rw)
+            self.assertIn("Read,Glob,Grep,Edit,Write", claude_rw)
+            self.assertIn("acceptEdits", claude_rw)
+            codex_rw, _, _ = bridge.resolve_session_command(codex_cfg, None, workspace=ws_rw)
+            self.assertIn("workspace-write", codex_rw)
+            self.assertNotIn("read-only", codex_rw)
+            agy_rw, _, _ = bridge.resolve_session_command(agy_cfg, None, workspace=ws_rw)
+            self.assertIn("accept-edits", agy_rw)
+            self.assertNotIn("plan", agy_rw)
+            rw_prompt = bridge.build_prompt(
+                "neon", "neon@mac:room1", "rw-proj", "r", msg, [msg],
+                {"senders": ["deepak"], "session_driver": "agy"},
+                workspace=ws_rw,
+            )
+            self.assertIn("Authorized read-write project workspace", rw_prompt)
+            self.assertIn("edit_file", rw_prompt)
+
     def test_resolve_session_command(self):
         claude_cfg = {
             "session_driver": "claude",
@@ -635,6 +665,28 @@ class BridgeHandleTests(unittest.TestCase):
                 self.assertNotEqual(calls[3][1], repo)
                 self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["id"], "codex-thr-4")
                 self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["workspace_mode"], "chat_only")
+
+                # 5. Grant read_write -> fresh session with workspace-write, then retract to read_only -> fresh session again
+                ws_file.write_text(json.dumps({
+                    "version": 1,
+                    "host_id": "mac1",
+                    "max_mode": "read_write",
+                    "projects": {
+                        "timesarrow": {"path": str(repo), "available": True, "max_mode": "read_write"}
+                    },
+                }))
+                b._workspace_cache.clear()
+                bus.rows.append(make_msg(5, "deepak", "codex", "edit file"))
+                self.assertTrue(b.handle(ev("d5", 5, "read_write")))
+                self.assertNotIn("resume", calls[4][0])
+                self.assertIn("workspace-write", calls[4][0])
+                self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["workspace_mode"], "read_write")
+
+                bus.rows.append(make_msg(6, "deepak", "codex", "retract write"))
+                self.assertTrue(b.handle(ev("d6", 6, "read_only")))
+                self.assertNotIn("resume", calls[5][0])
+                self.assertIn("read-only", calls[5][0])
+                self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["workspace_mode"], "read_only")
 
     def test_pending_clears_after_failure_and_blocks_duplicate_crash_guard(self):
         cfg = {

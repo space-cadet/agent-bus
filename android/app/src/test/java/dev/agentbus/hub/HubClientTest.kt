@@ -111,4 +111,107 @@ class HubClientTest {
         assertEquals("codex", snap.connectedAgents[0].agent)
         assertTrue(snap.connectedAgents[0].online)
     }
+
+    @Test
+    fun parseCatalogAndBoardMetadata() {
+        val catJson = """
+            {
+              "hosts": [{"host_id": "deepak-mac", "label": "Mac", "max_mode": "read_only", "online": true, "age_sec": 3}],
+              "discovered": [{
+                "host": "deepak-mac",
+                "host_label": "Mac",
+                "slug": "timesarrow-articles",
+                "name": "TimesArrow",
+                "root_label": "articles",
+                "available": true,
+                "host_online": true,
+                "max_mode": "read_only",
+                "registered": false,
+                "indicators": {"has_git": true, "has_memory_bank": true, "has_latex": true}
+              }],
+              "projects": []
+            }
+        """.trimIndent()
+        val cat = BusCache.parseCatalog(catJson)
+        assertEquals(1, cat.hosts.size)
+        assertTrue(cat.hosts[0].online)
+        assertEquals("timesarrow-articles", cat.discovered[0].slug)
+        assertEquals("articles", cat.discovered[0].rootLabel)
+        assertTrue(cat.discovered[0].hasMemoryBank)
+        assertTrue(cat.discovered[0].hasLatex)
+
+        val boardJson = """
+            {
+              "project": "timesarrow-articles",
+              "project_meta": {
+                "slug": "timesarrow-articles",
+                "title": "TimesArrow",
+                "host": "deepak-mac",
+                "kind": "workspace",
+                "registered": true,
+                "available": false,
+                "host_online": true,
+                "default_team": ["claude", "codex", "neon"],
+                "workspace_auth": {"claude": "read_only", "codex": "read_only", "neon": "chat_only"}
+              },
+              "threads": [{
+                "thread_id": "chat-a1b2c3d4",
+                "title": "Section 10 review",
+                "effective_participants": ["claude", "codex"]
+              }],
+              "thread_policies": {
+                "chat-a1b2c3d4": {
+                  "title": "Section 10 review",
+                  "membership": "custom",
+                  "participants": ["claude", "codex"],
+                  "autonomy": "auto",
+                  "max_a2a_hops": 6,
+                  "human_broadcast": true
+                }
+              },
+              "messages": [],
+              "active_locks": []
+            }
+        """.trimIndent()
+        val board = BusCache.parseBoard(boardJson)
+        assertEquals("TimesArrow", board.projectMeta?.title)
+        assertEquals(false, board.projectMeta?.available)
+        assertEquals("Section 10 review", board.threadTitles["chat-a1b2c3d4"])
+        assertEquals(listOf("claude", "codex"), board.effectiveParticipants["chat-a1b2c3d4"])
+        assertEquals("custom", board.threadPolicies["chat-a1b2c3d4"]?.membership)
+    }
+
+    @Test
+    fun roomDefaultsAndArchivedVisibility() {
+        val regProj = ProjectSummary(
+            slug = "timesarrow-articles", unread = 0, needsInput = 0, blocked = 0,
+            activeSessions = 0, activeLocks = 0, latestSubject = "", latestFrom = "", latestThread = "",
+            title = "TimesArrow", registered = true, archived = false,
+            defaultTeam = listOf("claude", "codex"),
+        )
+        val legacyProj = ProjectSummary(
+            slug = "agent-bus", unread = 0, needsInput = 0, blocked = 0,
+            activeSessions = 0, activeLocks = 0, latestSubject = "", latestFrom = "", latestThread = "",
+            title = "agent-bus", registered = false, archived = false,
+        )
+        val archivedProj = regProj.copy(slug = "old-paper", title = "Old Paper", archived = true)
+        val agents = listOf("claude", "codex", "neon")
+
+        // Registered projects inherit team; legacy projects default to all eligible agents
+        assertEquals("inherit", RoomDefaults.defaultMembership(regProj))
+        assertEquals("all", RoomDefaults.defaultMembership(legacyProj))
+        assertEquals("all", RoomDefaults.defaultMembership(null))
+
+        // Custom participant defaults initialize from project team vs all known agents
+        assertEquals(setOf("claude", "codex"), RoomDefaults.defaultCustomParticipants(regProj, agents))
+        assertEquals(setOf("claude", "codex", "neon"), RoomDefaults.defaultCustomParticipants(legacyProj, agents))
+
+        // Empty registered team yields empty custom default (does not auto-select all)
+        assertEquals(emptySet<String>(), RoomDefaults.defaultCustomParticipants(regProj.copy(defaultTeam = emptyList()), agents))
+
+        // Archived visibility toggle hides archived by default and reveals them for unarchiving
+        val all = listOf(regProj, legacyProj, archivedProj)
+        assertEquals(listOf("timesarrow-articles", "agent-bus"), RoomDefaults.visibleProjects(all, false).map { it.slug })
+        assertEquals(listOf("timesarrow-articles", "agent-bus", "old-paper"), RoomDefaults.visibleProjects(all, true).map { it.slug })
+    }
 }

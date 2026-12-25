@@ -2,35 +2,41 @@
 
 # Session Cache
 
-- **Events Applied**: 107
+- **Events Applied**: 121
 - **Tasks Tracked**: 11
-- **Edits Recorded**: 19
+- **Edits Recorded**: 23
 - **Unresolved Conflicts**: 0
-- **Latest Session File**: [sessions/2026-12-25-afternoon.md](sessions/2026-12-25-afternoon.md)
-- **Current Focus Task**: T10
-- **Latest Activity**: 2026-12-25 16:11:46 GMT+5:30 [T10] — Resolved all 6 Astra T10 review findings with regression tests (50/50 tests passing): (1) two-pass slug reservation in agent_bus_host.py so new earlier-root projects never steal existing slugs, (2) symlink skip + root containment check during automatic discovery, (3) preserve VPS bus.sqlite on DELETE /api/projects/{slug} and return 404 when unregistered, (4) bind workspace authorization strictly to the project's registered host in Router._workspace_access_for(), (5) reject duplicate create_thread (policy or existing messages) with 409 Conflict, (6) unify room-policy builder and treat explicit empty participants: [] as membership='custom'. Also fixed latent SQLite WAL/init_db concurrency race in agent_bus_mcp.py (10/10 concurrent token stress runs passing).
+- **Latest Session File**: [sessions/2026-12-25-evening.md](sessions/2026-12-25-evening.md)
+- **Current Focus Task**: T11
+- **Latest Activity**: 2026-12-25 17:38:10 GMT+5:30 [T11] — Fixed single-line display-math hang and added file:// / local-path Markdown file chips in ChatHtml.kt and hub.js; exposed Mac-discovered workspace metadata for unregistered legacy projects in /api/overview and /board; added 1-tap [Chat | Read | Write] Ui.AccessPicker in Android Project Workspace and in-chat settings dialog plus Web Hub Project Workspace and chat Inspector parity; updated all 5 knowledge-layer docs. 54/54 Python tests and 4/4 Android JVM tests passing; VPS (hub.js?v=13) and Android APK deployed.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-25 16:11:46 GMT+5:30
-- **Summary**: T10 backend and Mac host service are complete locally with all 6 Astra review findings resolved and regression-tested (50/50 unit tests + 10/10 concurrent stress runs passing). Ready for commit, VPS rollout + Mac agent_bus_host.py enrollment, and T11 (Web Hub + Android Release 1 UI).
+- **Recorded**: 2026-12-25 17:38:10 GMT+5:30
+- **Summary**: T9 (23a418e) and T10 (8476465) complete. T11 Web Hub (hub.js?v=13) and Android Release 1 UI, 3-way Chat/Read/Write folder permissions (including Mac-matched legacy projects), Markdown/KaTeX + file chips, and knowledge docs are updated and deployed live. Open blocker: Android chat messages stopped rendering again after the latest APK install.
 
 ### Next
 
-- Commit T10 changes, deploy agent_bus_mcp.py + agent_bus_router.py to VPS (with rollback backup), enroll/start Mac agent_bus_host.py LaunchAgent, and restart Mac adapters.
-- Implement T11 (Remote Workspace Web Hub & Android Client) and run the TimesArrow -> Section 10 review acceptance test.
+- Debug and fix Android chat message rendering regression in ChatHtml.kt (INLINE_RE / WebView JS errors) and ProjectActivity.kt / BusCache.kt.
+- Verify Markdown, file chips, Project Workspace, Agents tab, and 1-tap Chat/Read/Write permissions on phone, then complete T11d acceptance test (timesarrow-articles -> Section 10 review).
+- Build assembleRelease, mark T11 completed, and commit once authorized.
+
+### Open Questions
+
+- Why did Android chat messages stop showing after the latest ChatHtml.kt / BusCache.kt / ProjectActivity.kt build?
 
 ### References
 
 - `memory-bank/implementation-details/host-workspace-and-teams.md`
+- `memory-bank/implementation-details/android-hub-and-pairing.md`
 - `memory-bank/implementation-details/remote-workspace-roadmap.md`
+- `memory-bank/systemPatterns.md`
+- `memory-bank/techContext.md`
 
 ## Active Tasks
 
-- **T10** (in_progress): Host Project Discovery, Workspace Registry & Team Policies
-- **T11** (pending): Remote Workspace Web Hub & Android Client (Release 1)
+- **T11** (in_progress): Remote Workspace Web Hub & Android Client (Release 1)
 - **T5** (pending): Shared Project Material, Attachments & Emmy Multi-Room
 - **T6** (pending): Standalone Chats, Identity & Thread Lifecycle
 - **T7** (pending): Real-Time Mobile Push Alerts
 - **T8** (pending): Sandboxed Remote Computation, Editing & Host Monitoring
-- **T9** (in_progress): VPS Instance Routing & Autonomous A2A/U2A Bridge

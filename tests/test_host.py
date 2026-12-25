@@ -129,6 +129,53 @@ class HostDiscoveryTests(unittest.TestCase):
             reg = host.scan_projects(cfg, now=1000.0)
             self.assertEqual(list(reg["projects"].keys()), ["legit"])
 
+    def test_renamed_or_missing_project_slug_not_reassigned_and_can_reappear_or_be_forgotten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root_a = base / "root-a"
+            root_b = base / "root-b"
+            root_a.mkdir()
+            (root_b / "notes" / ".git").mkdir(parents=True)
+
+            cfg = {
+                "host_id": "mac1",
+                "label": "Mac",
+                "scan_roots": [str(root_a), str(root_b)],
+                "max_mode": "read_only",
+            }
+            reg1 = host.scan_projects(cfg, now=1000.0)
+            orig_path = str((root_b / "notes").resolve())
+            self.assertEqual(reg1["projects"]["notes"]["path"], orig_path)
+
+            # Rename root-b/notes -> root-b/renamed AND create unrelated root-a/notes
+            (root_b / "notes").rename(root_b / "renamed")
+            (root_a / "notes" / ".git").mkdir(parents=True)
+            reg2 = host.scan_projects(cfg, prior_registry=reg1, now=2000.0)
+
+            # Original slug `notes` stays reserved for orig_path (unavailable); new root-a/notes gets disambiguated!
+            self.assertEqual(reg2["projects"]["notes"]["path"], orig_path)
+            self.assertFalse(reg2["projects"]["notes"]["available"])
+            self.assertIn("renamed", reg2["projects"])
+            self.assertIn("notes-root-a", reg2["projects"])
+            self.assertEqual(reg2["projects"]["notes-root-a"]["path"], str((root_a / "notes").resolve()))
+
+            # Original reappears at original path -> recovers `notes` with available=True
+            (root_b / "renamed").rename(root_b / "notes")
+            reg3 = host.scan_projects(cfg, prior_registry=reg2, now=3000.0)
+            self.assertTrue(reg3["projects"]["notes"]["available"])
+            self.assertEqual(reg3["projects"]["notes"]["path"], orig_path)
+
+            # Explicit forget-project releases retired slug once directory is removed
+            cfg_path = base / "host.json"
+            ws_path = base / "workspaces.json"
+            cfg_full = dict(cfg, workspaces_file=str(ws_path), server_url="")
+            cfg_path.write_text(json.dumps(cfg_full))
+            ws_path.write_text(json.dumps(reg2))
+            (root_b / "notes").rename(root_b / "gone")
+            self.assertEqual(host.main(["--config", str(cfg_path), "forget-project", "notes", "--no-push"]), 0)
+            reg4 = json.loads(ws_path.read_text())
+            self.assertNotIn("notes", reg4["projects"])
+
     def test_cli_add_remove_roots_and_projects_and_vps_sync(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

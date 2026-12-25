@@ -10,7 +10,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" crossorigin="anonymous">
   <script id="katex-js" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="./hub.css?v=6">
+  <link rel="stylesheet" href="./hub.css?v=9">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -47,9 +47,13 @@
           <span>All Chats</span>
           <span id="nav-chats-badge" class="pill-count">0</span>
         </button>
-        <button class="nav-row" type="button" data-view="sessions">
-          <span>Agent Sessions</span>
-          <span id="nav-sessions-badge" class="pill-count">0</span>
+        <button class="nav-row" type="button" data-view="projects">
+          <span>Projects</span>
+          <span id="nav-projects-badge" class="pill-count">0</span>
+        </button>
+        <button class="nav-row" type="button" data-view="agents">
+          <span>Agents</span>
+          <span id="nav-agents-badge" class="pill-count">0</span>
         </button>
         <button class="nav-row" type="button" data-view="locks">
           <span>Locks</span>
@@ -98,6 +102,7 @@
           </div>
         </header>
 
+        <div id="workspace-banner" class="banner warn-banner" hidden role="status"></div>
         <div id="message-feed" class="chat-feed" aria-live="polite"></div>
 
         <button id="scroll-bottom-btn" class="scroll-bottom-btn" type="button" hidden>↓ New messages</button>
@@ -141,19 +146,47 @@
         </form>
       </section>
 
-      <!-- View 2: Agent Sessions control dashboard -->
-      <section id="view-sessions" class="view view-page" hidden>
+      <!-- View 2: Projects & Workspace Detail -->
+      <section id="view-projects" class="view view-page" hidden>
+        <header class="page-header">
+          <button class="icon-btn mobile-only js-open-menu" type="button" aria-label="Open menu">☰</button>
+          <div class="page-header-grow">
+            <h1 id="projects-heading">Projects</h1>
+            <p id="projects-sub" class="muted-xs">Register Mac workspaces or discussion projects, configure default teams, and manage read/write access.</p>
+          </div>
+          <button id="project-back-btn" class="btn small ghost" type="button" hidden>← All projects</button>
+          <label id="show-archived-wrap" class="inline-check muted-xs">
+            <input id="show-archived-projects" type="checkbox">
+            Show archived
+          </label>
+          <button id="add-project-btn" class="btn small primary" type="button">+ Add project</button>
+        </header>
+        <div class="page-body">
+          <div id="projects-list-pane">
+            <div id="hosts-strip" class="hosts-strip"></div>
+            <div id="projects-grid" class="card-grid"></div>
+          </div>
+          <div id="project-detail-pane" hidden></div>
+        </div>
+      </section>
+
+      <!-- View 3: Agents directory & active task heartbeats -->
+      <section id="view-agents" class="view view-page" hidden>
         <header class="page-header">
           <button class="icon-btn mobile-only js-open-menu" type="button" aria-label="Open menu">☰</button>
           <div>
-            <h1>Agent Sessions</h1>
-            <p id="sessions-summary" class="muted-xs">Live heartbeats, status, and session controls across all projects.</p>
+            <h1>Agents</h1>
+            <p id="sessions-summary" class="muted-xs">Live collaborators, host status, wake modes, and active background tasks.</p>
           </div>
         </header>
         <div class="page-body">
           <div id="attention-strip" class="banner attention-banner" hidden></div>
           <div id="stats-row" class="stats-row"></div>
-          <div id="sessions-grid" class="card-grid"></div>
+          <div id="agents-dir-grid" class="card-grid"></div>
+          <div id="manual-sessions-wrap" hidden>
+            <h2 class="section-subhead">Active Background Heartbeats</h2>
+            <div id="sessions-grid" class="card-grid"></div>
+          </div>
         </div>
       </section>
 
@@ -211,23 +244,94 @@
     </aside>
   </div>
 
-  <!-- New session dialog -->
+  <!-- New chat dialog -->
   <dialog id="new-session-dialog" aria-labelledby="new-session-title">
-    <h2 id="new-session-title">New Chat Session</h2>
+    <h2 id="new-session-title">New Chat</h2>
     <form id="new-session-form">
       <label>Project
         <select id="ns-project"></select>
       </label>
-      <label>Session / Thread ID
-        <input id="ns-thread" type="text" required placeholder="e.g. a2a-design or T12-entropy">
+      <label>Chat title
+        <input id="ns-title" type="text" required maxlength="120" placeholder="e.g. Section 10 review">
       </label>
-      <label>Send first message to
+      <label>Participants
+        <select id="ns-membership">
+          <option value="inherit">Use project team (inherit)</option>
+          <option value="custom">Customize participants</option>
+          <option value="all">All eligible agents</option>
+        </select>
+      </label>
+      <div id="ns-custom-box" class="check-grid" hidden></div>
+      <label>Default recipient
         <select id="ns-to"></select>
       </label>
       <p id="ns-error" class="error" role="alert"></p>
       <div class="dialog-actions end">
         <button id="ns-cancel" class="btn ghost" type="button">Cancel</button>
-        <button class="btn primary" type="submit">Start chat</button>
+        <button class="btn primary" type="submit">Create chat</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add project dialog (Browse Mac projects / Discussion-only) -->
+  <dialog id="add-project-dialog" class="wide-dialog" aria-labelledby="add-project-title">
+    <h2 id="add-project-title">Add Project</h2>
+    <div class="tab-bar" role="tablist">
+      <button id="ap-tab-browse" class="tab-btn active" type="button" role="tab" aria-selected="true">Browse Mac projects</button>
+      <button id="ap-tab-discussion" class="tab-btn" type="button" role="tab" aria-selected="false">Discussion-only</button>
+    </div>
+    <form id="add-project-form">
+      <div id="ap-browse-pane">
+        <div class="ap-search-row">
+          <input id="ap-search" type="search" placeholder="Filter discovered projects (e.g. TimesArrow, arxivite, memory-bank)…">
+          <button id="ap-refresh-btn" class="btn small ghost" type="button">Reload</button>
+        </div>
+        <div id="ap-catalog-list" class="catalog-list" role="listbox"></div>
+        <div id="ap-selected-summary" class="muted-xs"></div>
+      </div>
+      <label>Display title
+        <input id="ap-title" type="text" required maxlength="120" placeholder="e.g. TimesArrow">
+      </label>
+      <div id="ap-slug-wrap" hidden>
+        <label>Slug (optional)
+          <input id="ap-slug" type="text" maxlength="120" placeholder="auto-generated from title">
+        </label>
+      </div>
+      <div class="team-editor">
+        <span class="micro-label">Default team &amp; workspace access</span>
+        <div id="ap-team-list" class="team-rows"></div>
+      </div>
+      <p id="ap-error" class="error" role="alert"></p>
+      <div class="dialog-actions end">
+        <button id="ap-cancel" class="btn ghost" type="button">Cancel</button>
+        <button id="ap-submit" class="btn primary" type="submit">Add project</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Project team & settings dialog -->
+  <dialog id="project-settings-dialog" class="wide-dialog" aria-labelledby="ps-title-heading">
+    <h2 id="ps-title-heading">Project Settings</h2>
+    <p id="ps-meta" class="muted-xs"></p>
+    <form id="project-settings-form">
+      <label>Display title
+        <input id="ps-title" type="text" required maxlength="120">
+      </label>
+      <label class="insp-check">
+        <input id="ps-archived" type="checkbox">
+        Archive project (hide from active list)
+      </label>
+      <div class="team-editor">
+        <span class="micro-label">Default team &amp; workspace access</span>
+        <div id="ps-team-list" class="team-rows"></div>
+      </div>
+      <p id="ps-error" class="error" role="alert"></p>
+      <div class="dialog-actions between">
+        <button id="ps-remove" class="btn small danger" type="button">Remove from Hub</button>
+        <div class="dialog-actions">
+          <button id="ps-cancel" class="btn ghost" type="button">Cancel</button>
+          <button id="ps-save" class="btn primary" type="submit">Save changes</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -300,6 +404,6 @@
   </dialog>
 
   <div id="mention-popup" class="mention-popup" role="listbox" aria-label="Mention suggestions" hidden></div>
-  <script src="./hub.js?v=7"></script>
+  <script src="./hub.js?v=13"></script>
 </body>
 </html>

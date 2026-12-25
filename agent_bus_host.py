@@ -26,7 +26,7 @@ DEFAULT_SCAN_ROOTS = [
     "/Volumes/Data/owncloud/root/research/articles",
 ]
 DEFAULT_SCAN_INTERVAL = 60
-ALLOWED_HOST_MODES = ("chat_only", "read_only")
+ALLOWED_HOST_MODES = ("chat_only", "read_only", "read_write")
 USER_AGENT = "agent-bus-host/1.0"
 _SKIP_DIR_NAMES = {
     ".git",
@@ -310,6 +310,31 @@ def scan_projects(cfg: dict, prior_registry: dict | None = None, now: float | No
         else:
             new_records.append(rec)
 
+    # Reserve disappeared/renamed prior slugs BEFORE assigning slugs to newly
+    # discovered records so a new unrelated folder with the same basename can
+    # never silently inherit an existing project's slug/permissions.
+    for prior_slug, entry in sorted(prior_projects.items()):
+        if not isinstance(entry, dict):
+            continue
+        p_str = entry.get("path")
+        if not isinstance(p_str, str) or p_str in seen_paths:
+            continue
+        norm_slug = slugify(prior_slug)
+        if norm_slug in used_slugs:
+            continue
+        used_slugs.add(norm_slug)
+        projects_out[norm_slug] = {
+            "slug": norm_slug,
+            "name": str(entry.get("name") or norm_slug),
+            "path": p_str,
+            "scan_root": str(entry.get("scan_root") or ""),
+            "pinned": bool(entry.get("pinned", False)),
+            "available": False,
+            "max_mode": max_mode,
+            "indicators": dict(entry.get("indicators") or {}),
+            "last_seen_at": float(entry.get("last_seen_at") or now_ts),
+        }
+
     for rec in new_records:
         base_slug = slugify(rec["preferred_slug"])
         slug = base_slug
@@ -545,6 +570,35 @@ def cmd_remove_project(args) -> int:
     return 0
 
 
+def cmd_forget_project(args) -> int:
+    cfg = _load_or_default_config(args.config)
+    workspaces_path = Path(
+        cfg.get("workspaces_file") or (default_base_dir() / "workspaces.json")
+    ).expanduser()
+    slug = slugify(args.slug)
+    prior = load_existing_registry(workspaces_path)
+    projects = dict(prior.get("projects") or {})
+    removed = projects.pop(slug, None) is not None
+    if removed:
+        prior["projects"] = projects
+        atomic_write_json(workspaces_path, prior, mode=0o600)
+    res = sync_once(args.config, push=not args.no_push)
+    print(json.dumps({"forgotten": slug, "removed": removed, "sync": res}))
+    return 0
+
+
+def cmd_set_ceiling(args) -> int:
+    mode = str(args.mode).strip()
+    if mode not in ALLOWED_HOST_MODES:
+        raise ValueError(f"Unsupported host max_mode: {mode} (choose from {', '.join(ALLOWED_HOST_MODES)})")
+    cfg = _load_or_default_config(args.config)
+    cfg["max_mode"] = mode
+    atomic_write_json(args.config, cfg, mode=0o600)
+    res = sync_once(args.config, push=not args.no_push)
+    print(json.dumps({"max_mode": mode, "sync": res}))
+    return 0
+
+
 def cmd_scan(args) -> int:
     res = sync_once(args.config, push=not args.no_push)
     print(json.dumps(res))
@@ -611,6 +665,16 @@ def build_parser() -> argparse.ArgumentParser:
     s_rm_proj.add_argument("target")
     s_rm_proj.add_argument("--no-push", action="store_true")
     s_rm_proj.set_defaults(func=cmd_remove_project)
+
+    s_forget = sub.add_parser("forget-project", help="Release a retired/missing project slug from workspaces.json")
+    s_forget.add_argument("slug")
+    s_forget.add_argument("--no-push", action="store_true")
+    s_forget.set_defaults(func=cmd_forget_project)
+
+    s_ceil = sub.add_parser("set-ceiling", help="Set host maximum workspace access mode (chat_only|read_only|read_write)")
+    s_ceil.add_argument("mode", choices=list(ALLOWED_HOST_MODES))
+    s_ceil.add_argument("--no-push", action="store_true")
+    s_ceil.set_defaults(func=cmd_set_ceiling)
 
     s_scan = sub.add_parser("scan", help="Run one project discovery scan and sync")
     s_scan.add_argument("--once", action="store_true", help="Compatibility flag (scan runs once)")

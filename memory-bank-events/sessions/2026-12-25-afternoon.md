@@ -3,10 +3,10 @@
 # Session 2026-12-25 - Afternoon
 
 *Created: 2026-12-25 14:06:25 GMT+5:30*
-*Last Updated: 2026-12-25 16:11:46 GMT+5:30*
+*Last Updated: 2026-12-25 16:36:25 GMT+5:30*
 
 ## Focus Task
-T10: Host Project Discovery, Workspace Registry & Team Policies
+T11: Remote Workspace Web Hub & Android Client (Release 1)
 
 ## Work Completed
 - **2026-12-25 14:06:25 GMT+5:30** [T9]: Recorded Emmy/Dotmail email-wake bridge (agent_bus_dotmail.py, agent_bus_dotmail_client.py, deploy/agent-bus-dotmail.service, tests/test_dotmail.py — verified #109->#110, #111->#112-114, #116->#117 in agent-bus/emmy-dotmail-test), implemented and deployed wildcard '*' project routing with explicit room-policy gating (agent_bus_router.py, agent_bus_bridge.py, tests/test_router.py; VPS rollout-20261225-wildcard/ backup; thermal-intertwiners/numerics policy), and added host-local read-only project_workspaces access (agent_bus_bridge.py, tests/test_bridge.py — 41/41 passing; mapped thermal-intertwiners on Mac adapters). Live #47 verified claude (#48-#49) and codex (#50-#51) reading Memory Bank directly; traced neon delivery #67 failure to headless agy MCP permission denial on agy-fast_fast/batch_search. Documented Dotmail in memory-bank/implementation-details/dotmail-email-wake.md and updated knowledge docs.
@@ -58,6 +58,36 @@ T10: Host Project Discovery, Workspace Registry & Team Policies
   - Modified: `tests/test_router.py`
   - Created: `agent_bus_host.py`
   - Created: `tests/test_host.py`
+- **2026-12-25 16:21:01 GMT+5:30** [T11]: Deployed T10 (8476465) live to VPS (rollout-20261225-t10/ backup) and installed Mac LaunchAgent dev.agentbus.host.agent-bus (host_id=deepak-mac, 155 discovered projects synced with zero leaked host paths; restarted neon/claude/codex adapters). Implemented and deployed T11a-T11b Web Hub UI (hub/index.html, hub/hub.css?v=7, hub/hub.js?v=8; node --check OK) with Projects tab, host health strip, searchable Mac project catalog browser, discussion-only project creation, project team & Read/Chat-only settings, titled chat creation, explicit inherit/custom/all room policies, and workspace unavailability banner. Implemented T11c Android app parity (Models.kt, BusCache.kt, AgentBusClient.kt, MainActivity.kt, ProjectActivity.kt, HubClientTest.kt) — testDebugUnitTest, lintVitalRelease, assembleDebug, and assembleRelease all passed; ADB to 192.168.0.9:42337 returned No route to host.
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/test/java/dev/agentbus/hub/HubClientTest.kt`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+- **2026-12-25 16:36:25 GMT+5:30** [T11]: Verified Neon responding live after bumping router LEASE to 240s, neon --print-timeout to 180s + --effort medium, and parallel read_file guidance (closed T9). Resolved all 6 Astra round-2 review findings with regression tests (52/52 Python tests, 4/4 Android JVM tests, node --check OK): (1) retain disappeared/renamed slugs in agent_bus_host.py as available=False before assigning new slugs + forget-project CLI, (2-3) tombstone removed projects in routing.sqlite (removed=1) suspending routing, blocking legacy workspace fallback, hiding from /api/overview while preserving bus.sqlite and allowing clean re-registration, (4) dynamic project-aware default membership (inherit for registered, all for legacy) + custom team pre-selection on both Web Hub and Android (RoomDefaults), (5) Show archived toggle in Android Projects tab, (6) Web Hub respects empty effective_participants instead of falling back to past senders. Redeployed backend + Web Hub (hub.js?v=9) to VPS, restarted Mac host LaunchAgent, and installed updated Android APK on 192.168.0.9:42337.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_host.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/test/java/dev/agentbus/hub/HubClientTest.kt`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Modified: `tests/test_host.py`
+  - Modified: `tests/test_router.py`
 
 ## Session Summary
 - Dotmail email-wake bridge (isolated to agent-bus/emmy-dotmail-test, 31-min cooldown), wildcard '*' routing with explicit room-policy gate, and host-local read-only workspace access are deployed live (41/41 unit tests passing). Claude and Codex verified reading thermal-intertwiners Memory Bank directly on #47; Neon failed delivery #67 due to headless agy invoking MCP agy-fast_fast/batch_search. All source/doc changes remain uncommitted on main (3da0888). Broader Hub/Android self-service architecture (accessing existing projects, standalone/project-less chats, add/remove projects/chats/agents, agent discovery, Emmy multi-room) needs further alignment before implementation.
@@ -66,6 +96,8 @@ T10: Host Project Discovery, Workspace Registry & Team Policies
 - Phase 1 (Neon headless agy read-only workspace fix + sanitized adapter errors + unmounted-drive resilience) is implemented, unit-tested (42/42), verified locally against thermal-intertwiners (8 Memory Bank files read cleanly), and live on all three restarted Mac LaunchAgents. Standalone Remote Workspace tasks T10/T11 and refreshed T5-T8 plus 4 broad feature docs are recorded in the Memory Bank. Ready for live 3/3 verification in thermal-intertwiners/numerics, commit, and T10 start.
 - T10 backend and Mac host service (T10a-T10d) are implemented and unit-tested locally (47/47 passing), including Astra's closed-set error sanitization and Release 1 additions A-C (session auto-invalidation on permission change, explicit inherit/custom/all membership, team propagation, optional room titles). Ready to commit/deploy T10 to VPS, install Mac agent_bus_host.py LaunchAgent, and start T11 (Web Hub + Android Release 1 UI).
 - T10 backend and Mac host service are complete locally with all 6 Astra review findings resolved and regression-tested (50/50 unit tests + 10/10 concurrent stress runs passing). Ready for commit, VPS rollout + Mac agent_bus_host.py enrollment, and T11 (Web Hub + Android Release 1 UI).
+- T10 is completed and live on VPS + Mac (deepak-mac, 155 projects). T11a-b Web Hub is live on VPS; T11c Android APK built and JVM-tested (app-debug.apk / app-release.apk ready), awaiting reachable ADB IP/subnet to install on phone and run T11d Release 1 E2E acceptance test (TimesArrow -> Section 10 review).
+- T9 and T10 are completed and live. All 6 Astra round-2 review findings are fixed, regression-tested (52/52 Python, 4/4 Android JVM), deployed live to VPS + Mac, and installed on CPH2661 (192.168.0.9:42337). Ready for Deepak's T11d Release 1 end-to-end phone acceptance test on timesarrow-articles -> Section 10 review, then commit T11.
 
 ## Next Steps
 - Fix Neon headless agy MCP permission-denial failure on read-only workspace turns and re-verify 3/3 Memory Bank reads in thermal-intertwiners/numerics.
@@ -85,6 +117,10 @@ T10: Host Project Discovery, Workspace Registry & Team Policies
 - Start T11 (Remote Workspace Web Hub & Android Client): T11a-T11b Web Hub project browser, team/permission manager, titled chat creation, and availability badges; T11c Android app parity; T11d TimesArrow -> Section 10 review acceptance verification.
 - Commit T10 changes, deploy agent_bus_mcp.py + agent_bus_router.py to VPS (with rollback backup), enroll/start Mac agent_bus_host.py LaunchAgent, and restart Mac adapters.
 - Implement T11 (Remote Workspace Web Hub & Android Client) and run the TimesArrow -> Section 10 review acceptance test.
+- Install built T11c Android APK onto Deepak's phone once ADB is reachable on the local network.
+- Run T11d Release 1 acceptance test from phone (browse Mac projects -> register TimesArrow -> select claude/codex/neon -> create 'Section 10 review' -> verify 3/3 Memory Bank & manuscript reads + participant toggle) and commit T11.
+- Run T11d Release 1 acceptance test from phone using timesarrow-articles (/Volumes/Data/owncloud/root/research/articles/timesarrow) -> 'Section 10 review', verify 3/3 Memory Bank & manuscript reads + mid-thread participant switch.
+- Commit T11 + round-2 review fixes and mark T11 completed.
 
 ## Open Questions
 - What exact workflow should 'access my existing projects' support from phone/Web Hub (auto-discovered Mac folders, read-only vs compute/write, fresh sessions vs existing Desktop chats)?
@@ -103,3 +139,4 @@ T10: Host Project Discovery, Workspace Registry & Team Policies
 - `memory-bank/implementation-details/host-workspace-and-teams.md`
 - `memory-bank/implementation-details/chat-identity-and-lifecycle.md`
 - `memory-bank/implementation-details/remote-execution-and-cloud-agents.md`
+- `memory-bank/implementation-details/android-hub-and-pairing.md`

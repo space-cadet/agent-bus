@@ -2585,7 +2585,22 @@ def run_serve(argv: list[str]) -> int:
                     viewer = qs.get("viewer", ["deepak"])[0]
                     ov = get_overview(viewer=viewer)
                     cat = router.catalog()
+                    removed_slugs = router.removed_projects()
                     reg_map = {p["slug"]: p for p in cat["projects"]}
+                    disc_map = {}
+                    for d in cat["discovered"]:
+                        cur = disc_map.get(d["slug"])
+                        if cur is None or (d.get("available") and not cur.get("available")):
+                            disc_map[d["slug"]] = d
+                    if removed_slugs:
+                        ov["projects"] = [p for p in ov["projects"] if p["slug"] not in removed_slugs]
+                        ov["sessions"] = [s for s in ov["sessions"] if s.get("project") not in removed_slugs]
+                        ov["attention"] = [a for a in ov["attention"] if a.get("project") not in removed_slugs]
+                        ov["unread_messages"] = [m for m in ov["unread_messages"] if m.get("project") not in removed_slugs]
+                        ov["counts"]["projects"] = len(ov["projects"])
+                        ov["counts"]["active_sessions"] = len(ov["sessions"])
+                        ov["counts"]["unread"] = sum(int(p.get("unread") or 0) for p in ov["projects"])
+                        ov["counts"]["active_locks"] = sum(int(p.get("active_locks") or 0) for p in ov["projects"])
                     for p in ov["projects"]:
                         meta = reg_map.get(p["slug"])
                         if meta:
@@ -2599,13 +2614,26 @@ def run_serve(argv: list[str]) -> int:
                                     "workspace_auth": meta["workspace_auth"],
                                     "available": meta["available"],
                                     "host_online": meta["host_online"],
+                                    "max_mode": meta.get("max_mode", "read_only"),
                                     "indicators": meta["indicators"],
                                     "registered": True,
                                 }
                             )
                         else:
+                            dm = disc_map.get(p["slug"])
                             p.setdefault("title", p["slug"])
                             p.setdefault("registered", False)
+                            if dm:
+                                p.update(
+                                    {
+                                        "host": dm["host"],
+                                        "kind": "workspace",
+                                        "available": bool(dm.get("available")),
+                                        "host_online": bool(dm.get("host_online")),
+                                        "max_mode": dm.get("max_mode", "read_only"),
+                                        "indicators": dm.get("indicators") or {},
+                                    }
+                                )
                     self._json(
                         200,
                         dict(

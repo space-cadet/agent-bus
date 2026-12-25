@@ -171,6 +171,92 @@ object Ui {
         setOnClickListener { onClick() }
     }
 
+    class AccessPicker(
+        val view: LinearLayout,
+        private var current: String,
+        private val buttons: List<Pair<String, TextView>>,
+        private val applyStyle: (String) -> Unit,
+    ) {
+        val mode: String get() = current
+        fun setMode(next: String) {
+            current = if (buttons.any { it.first == next }) next else "chat_only"
+            applyStyle(current)
+        }
+    }
+
+    fun accessPicker(
+        ctx: Context,
+        initialMode: String,
+        allowWrite: Boolean,
+        onChange: (String) -> Unit = {},
+    ): AccessPicker {
+        val options = if (allowWrite) {
+            listOf("chat_only" to "Chat", "read_only" to "Read", "read_write" to "✎ Write")
+        } else {
+            listOf("chat_only" to "Chat", "read_only" to "Read")
+        }
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val buttons = mutableListOf<Pair<String, TextView>>()
+        lateinit var picker: AccessPicker
+        fun style(active: String) {
+            for ((code, tv) in buttons) {
+                val sel = code == active
+                val fill = when {
+                    !sel -> ctx.getColor(R.color.app_card_alt)
+                    code == "read_write" -> ctx.getColor(R.color.app_amber)
+                    code == "read_only" -> ctx.getColor(R.color.app_green)
+                    else -> ctx.getColor(R.color.app_border)
+                }
+                val fg = when {
+                    !sel -> ctx.getColor(R.color.app_dim)
+                    code == "chat_only" -> ctx.getColor(R.color.app_text)
+                    else -> ctx.getColor(R.color.app_bg)
+                }
+                val stroke = when {
+                    sel && code == "read_write" -> ctx.getColor(R.color.app_amber)
+                    sel && code == "read_only" -> ctx.getColor(R.color.app_green)
+                    sel -> ctx.getColor(R.color.app_accent)
+                    else -> ctx.getColor(R.color.app_border)
+                }
+                tv.setTextColor(fg)
+                tv.background = GradientDrawable().apply {
+                    setColor(fill)
+                    cornerRadius = dp(ctx, 8).toFloat()
+                    setStroke(dp(ctx, 1), stroke)
+                }
+            }
+        }
+        val safeInit = if (options.any { it.first == initialMode }) initialMode
+        else if (initialMode == "read_write") "read_only" else "chat_only"
+        for ((idx, pair) in options.withIndex()) {
+            val (code, label) = pair
+            val tv = TextView(ctx).apply {
+                text = label
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(ctx, 9), dp(ctx, 5), dp(ctx, 9), dp(ctx, 5))
+                setOnClickListener {
+                    picker.setMode(code)
+                    onChange(code)
+                }
+            }
+            buttons.add(code to tv)
+            row.addView(
+                tv,
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    if (idx > 0) leftMargin = dp(ctx, 4)
+                },
+            )
+        }
+        picker = AccessPicker(row, safeInit, buttons, ::style)
+        style(safeInit)
+        return picker
+    }
+
     fun LinearLayout.add(v: View, width: Int = MATCH_PARENT, top: Int = 0) {
         addView(v, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = dp(context, top) })
     }

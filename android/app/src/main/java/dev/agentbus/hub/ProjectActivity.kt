@@ -21,11 +21,13 @@ import android.view.WindowInsets
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -52,6 +54,7 @@ class ProjectActivity : Activity() {
 
     private lateinit var titleText: TextView
     private lateinit var subText: TextView
+    private lateinit var wsBanner: TextView
     private lateinit var locksBtn: TextView
     private lateinit var webView: WebView
     private lateinit var replyBar: LinearLayout
@@ -109,6 +112,13 @@ class ProjectActivity : Activity() {
         bar.addView(refreshBtn)
         root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(View(this).apply { setBackgroundColor(getColor(R.color.app_border)) }, LinearLayout.LayoutParams(MATCH_PARENT, Ui.dp(this, 1)))
+
+        wsBanner = Ui.text(this, "", 12f, R.color.app_amber).apply {
+            visibility = View.GONE
+            setBackgroundColor(getColor(R.color.app_card_alt))
+            setPadding(Ui.dp(context, 12), Ui.dp(context, 7), Ui.dp(context, 12), Ui.dp(context, 7))
+        }
+        root.addView(wsBanner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // WebView for chronological chat + KaTeX LaTeX
         webView = WebView(this).apply {
@@ -380,10 +390,32 @@ class ProjectActivity : Activity() {
 
     private fun renderMessages(scrollBottom: Boolean, autoScroll: Boolean = false) {
         val b = board ?: return
+        val meta = b.projectMeta
+        val writers = if (meta != null && meta.kind == "workspace" && meta.available) {
+            meta.workspaceAuth.filterValues { it == "read_write" }.keys.sorted()
+        } else emptyList()
+        if (meta != null && meta.kind == "workspace" && !meta.available) {
+            wsBanner.text = if (!meta.hostOnline) {
+                "⚠ Host ${meta.host} is offline — workspace files unavailable"
+            } else {
+                "⚠ Workspace directory unavailable (unmounted drive or moved folder)"
+            }
+            wsBanner.visibility = View.VISIBLE
+        } else if (writers.isNotEmpty()) {
+            wsBanner.text = "✎ Write enabled: ${writers.joinToString(", ")}"
+            wsBanner.visibility = View.VISIBLE
+        } else {
+            wsBanner.visibility = View.GONE
+        }
+
         val threadMsgs = b.messages.filter { it.threadId == activeThread }.sortedBy { it.id }
-        titleText.text = activeThread.ifBlank { project }
-        val threadsHint = if (b.threads.size > 1) " · ▾ ${b.threads.size} chats" else ""
-        subText.text = "$project · ${threadMsgs.size} msg${if (threadMsgs.size == 1) "" else "s"}$threadsHint"
+        val displayTitle = b.threadTitles[activeThread]?.ifBlank { activeThread } ?: activeThread.ifBlank { project }
+        val projTitle = meta?.title?.ifBlank { project } ?: project
+        val effTeam = b.effectiveParticipants[activeThread].orEmpty()
+        titleText.text = displayTitle
+        val threadsHint = if (b.threads.size > 1) " · ▾ ${b.threads.size}" else ""
+        val teamHint = if (effTeam.isNotEmpty()) " · ${effTeam.joinToString(",")}" else ""
+        subText.text = "$projTitle · ${threadMsgs.size} msg${if (threadMsgs.size == 1) "" else "s"}$teamHint$threadsHint"
         if (!pageReady) return
 
         val fingerprint = buildString {
@@ -460,13 +492,17 @@ class ProjectActivity : Activity() {
     }
 
     private fun pickThreadDialog() {
-        val list = board?.threads ?: return
+        val b = board ?: return
+        val list = b.threads
         if (list.isEmpty()) return
-        val items = list.toTypedArray()
+        val labels = list.map { tid ->
+            val t = b.threadTitles[tid]
+            if (!t.isNullOrBlank() && t != tid) "$t ($tid)" else tid
+        }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle("Switch chat ($project)")
-            .setItems(items) { _, which ->
-                activeThread = items[which]
+            .setTitle("Switch chat (${b.projectMeta?.title?.ifBlank { project } ?: project})")
+            .setItems(labels) { _, which ->
+                activeThread = list[which]
                 clearReply()
                 renderMessages(scrollBottom = true)
             }
@@ -475,8 +511,47 @@ class ProjectActivity : Activity() {
     }
 
     private fun showPolicyDialog() {
+        val b = board
         val tid = activeThread.ifBlank { "general" }
-        val existing = board?.threadPolicies?.get(tid) ?: board?.defaultPolicy ?: ThreadPolicy()
+        val existing = b?.threadPolicies?.get(tid) ?: b?.defaultPolicy ?: ThreadPolicy()
+        val agents = linkedSetOf<String>().apply {
+            BusCache.load(this@ProjectActivity)?.instances?.forEach { if (it.agent.isNotBlank()) add(it.agent.lowercase()) }
+            BusCache.load(this@ProjectActivity)?.connectedAgents?.forEach { if (it.agent.isNotBlank()) add(it.agent.lowercase()) }
+            b?.projectMeta?.defaultTeam?.forEach { add(it.lowercase()) }
+            existing.participants.forEach { add(it.lowercase()) }
+            remove("deepak")
+            remove("all")
+            if (isEmpty()) addAll(listOf("claude", "codex", "neon"))
+        }.sorted()
+
+        val titleInput = EditText(this).apply {
+            hint = tid
+            setText(existing.title)
+        }
+        val memModes = listOf("inherit", "custom", "all")
+        val memLabels = listOf("Use project team (inherit)", "Customize participants", "All eligible agents")
+        val initialMem = existing.membership.ifBlank {
+            if (existing.participants.isNotEmpty()) "custom"
+            else if (b?.projectMeta?.registered == true) "inherit" else "all"
+        }
+        val memSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@ProjectActivity, android.R.layout.simple_spinner_dropdown_item, memLabels)
+            setSelection(memModes.indexOf(initialMem).coerceAtLeast(0))
+        }
+        val customBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (initialMem == "custom") View.VISIBLE else View.GONE
+        }
+        val partChecks = agents.associateWith { a ->
+            CheckBox(this).apply { text = a; isChecked = a in existing.participants }.also { customBox.addView(it) }
+        }
+        memSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                customBox.visibility = if (memModes.getOrNull(pos) == "custom") View.VISIBLE else View.GONE
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
         val modes = listOf("auto", "ask", "manual")
         val modeLabels = listOf("auto (reply freely)", "ask (confirm first)", "manual (human only)")
         val modeSpinner = Spinner(this).apply {
@@ -491,28 +566,116 @@ class ProjectActivity : Activity() {
             text = "Enable human broadcasts"
             isChecked = existing.humanBroadcast
         }
+        val meta = b?.projectMeta
+        val hasMacWorkspace = meta != null && meta.kind == "workspace" && meta.host.isNotBlank()
+        val cachedHostMax = BusCache.load(this)?.hosts?.firstOrNull { it.hostId == meta?.host }?.maxMode
+        val allowWrite = hasMacWorkspace && (meta?.maxMode == "read_write" || cachedHostMax == "read_write")
+        val accessPickers = mutableMapOf<String, Ui.AccessPicker>()
+        var accessTouched = false
+
         val pad = Ui.dp(this, 16)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
-            addView(Ui.text(context, "Autonomy mode", 12f, R.color.app_dim))
+            if (hasMacWorkspace && meta != null) {
+                addView(Ui.text(context, "Folder access (${meta.host})", 13f, R.color.app_text, bold = true))
+                addView(
+                    Ui.text(
+                        context,
+                        if (meta.registered) "Tap Chat, Read, or ✎ Write per agent. Changing access resets that agent’s CLI session."
+                        else "Matched Mac folder. Tap Chat, Read, or ✎ Write to enable remote permission control.",
+                        11.5f,
+                        R.color.app_dim,
+                    ).apply { setPadding(0, 2, 0, 6) }
+                )
+                val defaultMac = agents.filter { it in setOf("claude", "codex", "neon") }.toSet()
+                for (a in agents) {
+                    val initMode = if (meta.registered) {
+                        meta.workspaceAuth[a] ?: "chat_only"
+                    } else if (a in defaultMac) {
+                        "read_only"
+                    } else {
+                        "chat_only"
+                    }
+                    val row = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val picker = Ui.accessPicker(context, initMode, allowWrite) {
+                        accessTouched = true
+                    }
+                    accessPickers[a] = picker
+                    row.addView(Ui.text(context, a, 13.5f, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    row.addView(picker.view)
+                    addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = Ui.dp(context, 5) })
+                }
+                addView(
+                    View(context).apply { setBackgroundColor(context.getColor(R.color.app_border)) },
+                    LinearLayout.LayoutParams(MATCH_PARENT, Ui.dp(context, 1)).apply { topMargin = pad; bottomMargin = pad / 2 },
+                )
+            }
+            addView(Ui.text(context, "Display title", 12f, R.color.app_dim))
+            addView(titleInput)
+            addView(Ui.text(context, "Participants", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 0) })
+            addView(memSpinner)
+            addView(customBox)
+            addView(Ui.text(context, "Autonomy mode", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 0) })
             addView(modeSpinner)
             addView(Ui.text(context, "Max consecutive A2A hops", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 0) })
             addView(hopsInput)
             addView(bcastCheck)
         }
         AlertDialog.Builder(this)
-            .setTitle("Room policy ($tid)")
-            .setView(box)
+            .setTitle(if (hasMacWorkspace) "Chat & folder access" else "Chat settings")
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
+                val title = titleInput.text.toString().trim()
+                val membership = memModes.getOrElse(memSpinner.selectedItemPosition) { "inherit" }
+                val participants = if (membership == "custom") agents.filter { partChecks[it]?.isChecked == true } else emptyList()
                 val autonomy = modes.getOrElse(modeSpinner.selectedItemPosition) { "auto" }
                 val hops = hopsInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 50) ?: 6
                 val bcast = bcastCheck.isChecked
+                val newAuth = if (hasMacWorkspace && accessTouched) {
+                    agents.associateWith { a -> accessPickers[a]?.mode ?: "chat_only" }
+                } else null
                 Thread {
-                    val res = AgentBusClient.updateThreadPolicy(applicationContext, project, tid, autonomy, hops, bcast)
+                    var wsErr: String? = null
+                    if (newAuth != null && meta != null) {
+                        val wsRes = if (meta.registered) {
+                            AgentBusClient.updateProject(
+                                applicationContext,
+                                project,
+                                meta.title.ifBlank { project },
+                                meta.archived,
+                                meta.defaultTeam.ifEmpty { agents },
+                                newAuth,
+                            )
+                        } else {
+                            AgentBusClient.registerProject(
+                                applicationContext,
+                                "workspace",
+                                project,
+                                meta.host,
+                                meta.title.ifBlank { project },
+                                agents,
+                                newAuth,
+                            )
+                        }
+                        wsRes.onFailure { wsErr = it.message }
+                    }
+                    val res = AgentBusClient.updateThreadPolicy(
+                        applicationContext, project, tid, autonomy, hops, bcast, title, membership, participants
+                    )
                     runOnUiThread {
+                        if (wsErr != null) {
+                            Toast.makeText(this, "Folder access failed: $wsErr", Toast.LENGTH_LONG).show()
+                        }
                         res.onSuccess {
-                            Toast.makeText(this, "Policy saved", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                this,
+                                if (newAuth != null && wsErr == null) "Chat & folder access saved" else "Settings saved",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                             loadBoard(scrollBottom = false, silent = true)
                         }.onFailure {
                             Toast.makeText(this, "Save failed: ${it.message}", Toast.LENGTH_LONG).show()

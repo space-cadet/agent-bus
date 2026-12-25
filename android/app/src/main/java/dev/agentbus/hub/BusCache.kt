@@ -69,20 +69,7 @@ object BusCache {
             if (projArr != null) {
                 for (i in 0 until projArr.length()) {
                     val o = projArr.optJSONObject(i) ?: continue
-                    val latest = o.optJSONObject("latest_message")
-                    add(
-                        ProjectSummary(
-                            slug = o.optString("slug"),
-                            unread = o.optInt("unread"),
-                            needsInput = o.optInt("needs_input"),
-                            blocked = o.optInt("blocked"),
-                            activeSessions = o.optInt("active_sessions"),
-                            activeLocks = o.optInt("active_locks"),
-                            latestSubject = latest?.optString("subject").orEmpty(),
-                            latestFrom = latest?.optString("from").orEmpty(),
-                            latestThread = latest?.optString("thread_id").orEmpty(),
-                        )
-                    )
+                    add(parseProjectSummary(o))
                 }
             }
         }
@@ -170,6 +157,8 @@ object BusCache {
             }
         }
 
+        val hosts = parseHosts(root.optJSONArray("hosts"))
+
         return OverviewSnapshot(
             generatedAt = root.optString("generated_at"),
             receivedAt = receivedAt,
@@ -180,17 +169,156 @@ object BusCache {
             unreadMessages = unreadMessages,
             connectedAgents = connectedAgents,
             instances = instances,
+            hosts = hosts,
+            discoveredCount = root.optInt("discovered_count", 0),
+        )
+    }
+
+    internal fun parseHosts(arr: org.json.JSONArray?): List<HostInfo> = buildList {
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    HostInfo(
+                        hostId = o.optString("host_id"),
+                        label = o.optString("label").ifBlank { o.optString("host_id") },
+                        maxMode = o.optString("max_mode", "read_only"),
+                        online = o.optBoolean("online", false),
+                        ageSec = o.optInt("age_sec", 0),
+                    )
+                )
+            }
+        }
+    }
+
+    internal fun parseProjectSummary(o: JSONObject): ProjectSummary {
+        val slug = o.optString("slug")
+        val latest = o.optJSONObject("latest_message")
+        val teamArr = o.optJSONArray("default_team")
+        val team = buildList {
+            if (teamArr != null) {
+                for (i in 0 until teamArr.length()) {
+                    val a = teamArr.optString(i)
+                    if (a.isNotBlank()) add(a)
+                }
+            }
+        }
+        val authObj = o.optJSONObject("workspace_auth")
+        val auth = buildMap {
+            if (authObj != null) {
+                val keys = authObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, authObj.optString(k, "chat_only"))
+                }
+            }
+        }
+        return ProjectSummary(
+            slug = slug,
+            unread = o.optInt("unread"),
+            needsInput = o.optInt("needs_input"),
+            blocked = o.optInt("blocked"),
+            activeSessions = o.optInt("active_sessions"),
+            activeLocks = o.optInt("active_locks"),
+            latestSubject = latest?.optString("subject").orEmpty(),
+            latestFrom = latest?.optString("from").orEmpty(),
+            latestThread = latest?.optString("thread_id").orEmpty(),
+            title = o.optString("title").ifBlank { slug },
+            host = o.optString("host"),
+            kind = o.optString("kind"),
+            archived = o.optBoolean("archived", false),
+            registered = o.optBoolean("registered", false),
+            available = o.optBoolean("available", true),
+            hostOnline = o.optBoolean("host_online", true),
+            maxMode = o.optString("max_mode", "read_only"),
+            defaultTeam = team,
+            workspaceAuth = auth,
+        )
+    }
+
+    internal fun parseCatalog(raw: String): CatalogSnapshot {
+        val root = JSONObject(raw)
+        val hosts = parseHosts(root.optJSONArray("hosts"))
+        val discArr = root.optJSONArray("discovered")
+        val discovered = buildList {
+            if (discArr != null) {
+                for (i in 0 until discArr.length()) {
+                    val o = discArr.optJSONObject(i) ?: continue
+                    val ind = o.optJSONObject("indicators")
+                    add(
+                        DiscoveredProject(
+                            host = o.optString("host"),
+                            hostLabel = o.optString("host_label").ifBlank { o.optString("host") },
+                            slug = o.optString("slug"),
+                            name = o.optString("name").ifBlank { o.optString("slug") },
+                            rootLabel = o.optString("root_label"),
+                            available = o.optBoolean("available", false),
+                            hostOnline = o.optBoolean("host_online", false),
+                            maxMode = o.optString("max_mode", "read_only"),
+                            registered = o.optBoolean("registered", false),
+                            hasGit = ind?.optBoolean("has_git", false) ?: false,
+                            hasMemoryBank = ind?.optBoolean("has_memory_bank", false) ?: false,
+                            hasLatex = ind?.optBoolean("has_latex", false) ?: false,
+                        )
+                    )
+                }
+            }
+        }
+        val projArr = root.optJSONArray("projects")
+        val projects = buildList {
+            if (projArr != null) {
+                for (i in 0 until projArr.length()) {
+                    val o = projArr.optJSONObject(i) ?: continue
+                    add(parseProjectSummary(o))
+                }
+            }
+        }
+        return CatalogSnapshot(hosts, discovered, projects)
+    }
+
+    private fun parsePolicy(p: JSONObject): ThreadPolicy {
+        val partArr = p.optJSONArray("participants")
+        val parts = buildList {
+            if (partArr != null) {
+                for (i in 0 until partArr.length()) {
+                    val a = partArr.optString(i)
+                    if (a.isNotBlank()) add(a)
+                }
+            }
+        }
+        return ThreadPolicy(
+            autonomy = p.optString("autonomy", "auto"),
+            maxA2aHops = p.optInt("max_a2a_hops", 6),
+            humanBroadcast = p.optBoolean("human_broadcast", true),
+            title = p.optString("title"),
+            membership = p.optString("membership"),
+            participants = parts,
         )
     }
 
     internal fun parseBoard(raw: String): ProjectBoard {
         val root = JSONObject(raw)
         val thArr = root.optJSONArray("threads")
+        val threadTitles = mutableMapOf<String, String>()
+        val effectiveParticipants = mutableMapOf<String, List<String>>()
         val threads = buildList {
             if (thArr != null) {
                 for (i in 0 until thArr.length()) {
                     val o = thArr.optJSONObject(i) ?: continue
-                    add(o.optString("thread_id"))
+                    val tid = o.optString("thread_id")
+                    if (tid.isBlank()) continue
+                    add(tid)
+                    val title = o.optString("title")
+                    if (title.isNotBlank()) threadTitles[tid] = title
+                    val effArr = o.optJSONArray("effective_participants")
+                    if (effArr != null) {
+                        effectiveParticipants[tid] = buildList {
+                            for (j in 0 until effArr.length()) {
+                                val a = effArr.optString(j)
+                                if (a.isNotBlank()) add(a)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -258,13 +386,7 @@ object BusCache {
             }
         }
         val defPolObj = root.optJSONObject("policy")
-        val defaultPolicy = if (defPolObj != null) {
-            ThreadPolicy(
-                autonomy = defPolObj.optString("autonomy", "auto"),
-                maxA2aHops = defPolObj.optInt("max_a2a_hops", 6),
-                humanBroadcast = defPolObj.optBoolean("human_broadcast", true),
-            )
-        } else ThreadPolicy()
+        val defaultPolicy = if (defPolObj != null) parsePolicy(defPolObj) else ThreadPolicy()
         val polsObj = root.optJSONObject("thread_policies")
         val threadPolicies = buildMap {
             if (polsObj != null) {
@@ -272,17 +394,26 @@ object BusCache {
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val p = polsObj.optJSONObject(k) ?: continue
-                    put(
-                        k,
-                        ThreadPolicy(
-                            autonomy = p.optString("autonomy", "auto"),
-                            maxA2aHops = p.optInt("max_a2a_hops", 6),
-                            humanBroadcast = p.optBoolean("human_broadcast", true),
-                        ),
-                    )
+                    val parsed = parsePolicy(p)
+                    put(k, parsed)
+                    if (parsed.title.isNotBlank() && !threadTitles.containsKey(k)) {
+                        threadTitles[k] = parsed.title
+                    }
                 }
             }
         }
-        return ProjectBoard(root.optString("project"), threads, messages, locks, defaultPolicy, threadPolicies)
+        val metaObj = root.optJSONObject("project_meta")
+        val projectMeta = if (metaObj != null) parseProjectSummary(metaObj) else null
+        return ProjectBoard(
+            project = root.optString("project"),
+            threads = threads,
+            messages = messages,
+            locks = locks,
+            defaultPolicy = defaultPolicy,
+            threadPolicies = threadPolicies,
+            projectMeta = projectMeta,
+            threadTitles = threadTitles,
+            effectiveParticipants = effectiveParticipants,
+        )
     }
 }

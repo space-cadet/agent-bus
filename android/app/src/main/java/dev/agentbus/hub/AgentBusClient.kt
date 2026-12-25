@@ -228,6 +228,132 @@ object AgentBusClient {
         }
     }
 
+    fun fetchCatalog(ctx: Context): Result<CatalogSnapshot> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        return try {
+            val (status, text) = request("GET", "$server/api/catalog", null, token)
+            if (status != 200) return Result.failure(IOException("HTTP $status: ${text.take(100)}"))
+            Result.success(BusCache.parseCatalog(text))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun registerProject(
+        ctx: Context,
+        kind: String,
+        slug: String?,
+        host: String?,
+        title: String,
+        defaultTeam: List<String>,
+        workspaceAuth: Map<String, String>,
+    ): Result<ProjectSummary> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        val body = JSONObject()
+            .put("kind", kind)
+            .put("title", title)
+            .put("default_team", org.json.JSONArray(defaultTeam))
+        if (!slug.isNullOrBlank()) body.put("slug", slug)
+        if (!host.isNullOrBlank()) body.put("host", host)
+        if (kind == "workspace") {
+            val authObj = JSONObject()
+            for ((k, v) in workspaceAuth) authObj.put(k, v)
+            body.put("workspace_auth", authObj)
+        }
+        return try {
+            val (status, text) = request("POST", "$server/api/projects/register", body.toString(), token)
+            val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+            if (status !in 200..299) {
+                Result.failure(IOException(json.optString("error").ifBlank { "HTTP $status" }))
+            } else {
+                Result.success(BusCache.parseProjectSummary(json))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun updateProject(
+        ctx: Context,
+        slug: String,
+        title: String,
+        archived: Boolean,
+        defaultTeam: List<String>,
+        workspaceAuth: Map<String, String>?,
+    ): Result<ProjectSummary> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        val enc = URLEncoder.encode(slug, "UTF-8")
+        val body = JSONObject()
+            .put("title", title)
+            .put("archived", archived)
+            .put("default_team", org.json.JSONArray(defaultTeam))
+        if (workspaceAuth != null) {
+            val authObj = JSONObject()
+            for ((k, v) in workspaceAuth) authObj.put(k, v)
+            body.put("workspace_auth", authObj)
+        }
+        return try {
+            val (status, text) = request("PATCH", "$server/api/projects/$enc", body.toString(), token)
+            val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+            if (status !in 200..299) {
+                Result.failure(IOException(json.optString("error").ifBlank { "HTTP $status" }))
+            } else {
+                Result.success(BusCache.parseProjectSummary(json))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun unregisterProject(ctx: Context, slug: String): Result<Unit> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        val enc = URLEncoder.encode(slug, "UTF-8")
+        return try {
+            val (status, text) = request("DELETE", "$server/api/projects/$enc", null, token)
+            if (status !in 200..299) Result.failure(IOException("HTTP $status: ${text.take(100)}")) else Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun createThread(
+        ctx: Context,
+        project: String,
+        title: String,
+        membership: String,
+        participants: List<String>? = null,
+        autonomy: String = "auto",
+    ): Result<String> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        val enc = URLEncoder.encode(project, "UTF-8")
+        val body = JSONObject()
+            .put("title", title)
+            .put("membership", membership)
+            .put("autonomy", autonomy)
+        if (participants != null) body.put("participants", org.json.JSONArray(participants))
+        return try {
+            val (status, text) = request("POST", "$server/api/projects/$enc/threads", body.toString(), token)
+            val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+            if (status !in 200..299) {
+                Result.failure(IOException(json.optString("error").ifBlank { "HTTP $status" }))
+            } else {
+                Result.success(json.optString("thread_id"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun updateThreadPolicy(
         ctx: Context,
         project: String,
@@ -235,6 +361,9 @@ object AgentBusClient {
         autonomy: String,
         maxA2aHops: Int,
         humanBroadcast: Boolean,
+        title: String? = null,
+        membership: String? = null,
+        participants: List<String>? = null,
     ): Result<Unit> {
         val st = state(ctx)
         val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
@@ -245,6 +374,9 @@ object AgentBusClient {
             .put("autonomy", autonomy)
             .put("max_a2a_hops", maxA2aHops.coerceIn(1, 50))
             .put("human_broadcast", humanBroadcast)
+        if (title != null) body.put("title", title)
+        if (!membership.isNullOrBlank()) body.put("membership", membership)
+        if (participants != null) body.put("participants", org.json.JSONArray(participants))
         return try {
             val (status, text) = request("PATCH", "$server/api/projects/$slug/threads/$tid/policy", body.toString(), token)
             if (status !in 200..299) Result.failure(IOException("HTTP $status: ${text.take(100)}")) else Result.success(Unit)

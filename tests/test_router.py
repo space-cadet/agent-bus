@@ -789,3 +789,164 @@ class TestRouting(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.req("projects/keep-db", method="DELETE")
         self.assertEqual(err.exception.code, 404)
+
+    def test_unregister_tombstone_suspends_routing_hides_from_overview_and_allows_reregister(self):
+        h1_key = self.req("hosts/register", {"host_id": "mac1", "label": "Mac 1", "max_mode": "read_only"})["credential"]
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_only",
+                "projects": [
+                    {"slug": "tomb-proj", "name": "Tomb Proj", "available": True, "max_mode": "read_only", "indicators": {"has_git": True}}
+                ],
+            },
+            h1_key,
+        )
+        w_key = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="codex-tomb", agent="codex", host="mac1", projects=["*"], conversations=[], project_defaults={"*": "ct"}),
+        )["credential"]
+        self.req("instances/codex-tomb/heartbeat", {"state": "idle"}, w_key)
+
+        # Register, create both custom and all rooms, restrict codex to chat_only
+        self.req(
+            "projects/register",
+            {
+                "kind": "workspace",
+                "slug": "tomb-proj",
+                "host": "mac1",
+                "default_team": ["codex"],
+                "workspace_auth": {"codex": "chat_only"},
+            },
+        )
+        t_custom = self.req("projects/tomb-proj/threads", {"title": "Custom", "membership": "custom", "participants": ["codex"]})
+        t_all = self.req("projects/tomb-proj/threads", {"title": "All", "membership": "all"})
+
+        # Verify project appears in overview before unregister
+        ov_before = self.req("overview")
+        self.assertIn("tomb-proj", [p["slug"] for p in ov_before["projects"]])
+
+        # Unregister project -> tombstoned
+        rem = self.req("projects/tomb-proj", method="DELETE")
+        self.assertTrue(rem["removed"])
+        self.assertTrue((self.base / "tomb-proj" / "bus.sqlite").is_file())
+
+        # Finding 3: Must NOT reappear in overview as a legacy unregistered project
+        ov_after = self.req("overview")
+        self.assertNotIn("tomb-proj", [p["slug"] for p in ov_after["projects"]])
+
+        # Finding 2: Routing suspended even on custom/all rooms, and workspace_access stays chat_only (never None fallback!)
+        self.req(
+            "projects/tomb-proj/messages",
+            {"thread_id": t_custom["thread_id"], "agent": "deepak", "to": "codex", "subject": "x", "body": "after remove"},
+        )
+        self.req(
+            "projects/tomb-proj/messages",
+            {"thread_id": t_all["thread_id"], "agent": "deepak", "to": "all", "subject": "y", "body": "after remove"},
+        )
+        self.assertIsNone(self.router.claim("codex-tomb"))
+        with self.router.db(write=False) as c:
+            self.assertEqual(self.router._workspace_access_for(c, "tomb-proj", "codex", "mac1"), "chat_only")
+
+        # Catalog marks it unregistered so user can cleanly re-register later
+        cat = self.req("catalog")
+        disc = next(d for d in cat["discovered"] if d["slug"] == "tomb-proj")
+        self.assertFalse(disc["registered"])
+
+        # Repeated registration reactivates cleanly with fresh team/auth
+        rereg = self.req(
+            "projects/register",
+            {"kind": "workspace", "slug": "tomb-proj", "host": "mac1", "default_team": ["codex"]},
+        )
+        self.assertEqual(rereg["workspace_auth"], {"codex": "read_only"})
+        ov_rereg = self.req("overview")
+        self.assertIn("tomb-proj", [p["slug"] for p in ov_rereg["projects"]])
+        self.req(
+            "projects/tomb-proj/messages",
+            {"thread_id": t_custom["thread_id"], "agent": "deepak", "to": "codex", "subject": "z", "body": "back online"},
+        )
+        ev = self.router.claim("codex-tomb")
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["workspace_access"], "read_only")
+
+    def test_read_write_grant_retract_and_host_ceiling_clamp(self):
+        h_key = self.req("hosts/register", {"host_id": "mac1", "label": "Mac", "max_mode": "read_write"})["credential"]
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_write",
+                "projects": [
+                    {"slug": "lab", "name": "Lab", "available": True, "max_mode": "read_write", "indicators": {"has_git": True}}
+                ],
+            },
+            h_key,
+        )
+        w_key = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="claude-rw", agent="claude", host="mac1", projects=["*"], conversations=[], project_defaults={"*": "rw"}),
+        )["credential"]
+        self.req("instances/claude-rw/heartbeat", {"state": "idle"}, w_key)
+
+        # Newly registered project defaults safely to read_only even when host ceiling is read_write
+        reg = self.req("projects/register", {"kind": "workspace", "slug": "lab", "host": "mac1", "default_team": ["claude"]})
+        self.assertEqual(reg["workspace_auth"], {"claude": "read_only"})
+
+        # Grant read_write via PATCH -> SSE activation receives read_write
+        self.req("projects/lab", {"workspace_auth": {"claude": "read_write"}}, method="PATCH")
+        t = self.req("projects/lab/threads", {"title": "Edits"})
+        self.req("projects/lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "claude", "subject": "e", "body": "edit"})
+        ev1 = self.router.claim("claude-rw")
+        self.assertEqual(ev1["workspace_access"], "read_write")
+        self.router.ack(ev1["delivery_id"], w_key, {"lease_id": ev1["lease_id"], "state": "failed"})
+
+        # Retract to read_only via PATCH -> SSE activation receives read_only
+        self.req("projects/lab", {"workspace_auth": {"claude": "read_only"}}, method="PATCH")
+        self.req("projects/lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "claude", "subject": "r", "body": "read"})
+        ev2 = self.router.claim("claude-rw")
+        self.assertEqual(ev2["workspace_access"], "read_only")
+        self.router.ack(ev2["delivery_id"], w_key, {"lease_id": ev2["lease_id"], "state": "failed"})
+
+        # Lower host ceiling back to read_only -> even if project had read_write, router clamps to read_only
+        self.req("projects/lab", {"workspace_auth": {"claude": "read_write"}}, method="PATCH")
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_only",
+                "projects": [
+                    {"slug": "lab", "name": "Lab", "available": True, "max_mode": "read_only", "indicators": {"has_git": True}}
+                ],
+            },
+            h_key,
+        )
+        self.req("projects/lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "claude", "subject": "c", "body": "clamped"})
+        ev3 = self.router.claim("claude-rw")
+        self.assertEqual(ev3["workspace_access"], "read_only")
+
+    def test_legacy_project_exposes_discovered_workspace_metadata(self):
+        self.post(body="hello")
+        h_key = self.req("hosts/register", {"host_id": "mac1", "label": "Mac", "max_mode": "read_write"})["credential"]
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_write",
+                "projects": [
+                    {"slug": "demo", "name": "Demo", "available": True, "max_mode": "read_write", "indicators": {"has_git": True}}
+                ],
+            },
+            h_key,
+        )
+        # demo is unregistered (legacy) but matches host_catalog -> overview & board expose workspace metadata
+        ov = self.req("overview")
+        demo_ov = next(p for p in ov["projects"] if p["slug"] == "demo")
+        self.assertFalse(demo_ov["registered"])
+        self.assertEqual(demo_ov["kind"], "workspace")
+        self.assertEqual(demo_ov["host"], "mac1")
+        self.assertEqual(demo_ov["max_mode"], "read_write")
+        self.assertTrue(demo_ov["available"])
+
+        board = self.req("projects/demo/board")
+        pm = board["project_meta"]
+        self.assertIsNotNone(pm)
+        self.assertFalse(pm["registered"])
+        self.assertEqual(pm["host"], "mac1")
+        self.assertEqual(pm["max_mode"], "read_write")
