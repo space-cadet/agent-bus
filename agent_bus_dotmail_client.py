@@ -111,27 +111,40 @@ def read_thread(cfg, project=None, room=None):
     )["messages"]
 
 
-def claim(cfg):
+def _claim_once(cfg):
     iid = urllib.parse.quote(_cfg_instance(cfg), safe="")
-    e = None
     with request(f"instances/{iid}/stream?once=1", cfg["instance_token"], stream=True, base=_cfg_base(cfg)) as r:
         for line in r:
             if line.startswith(b"event: activate"):
                 raw = r.readline()
                 if not raw.startswith(b"data: "):
                     raise ValueError("Invalid SSE delivery")
-                e = json.loads(raw[6:])
-                break
+                return json.loads(raw[6:])
             if line.startswith(b": keepalive"):
                 return None
-    if e is None:
-        return None
-    project, room = validate_delivery_scope(cfg, e)
-    senders = allowed_senders_for(cfg, project, room)
-    if e.get("from") not in senders:
-        ack(cfg, e, "failed", error="Sender not authorised for room")
-        return None
-    return e
+    return None
+
+
+def claim(cfg, max_skips=20):
+    """Claim the next authorized delivery, skipping ineligible ones in the same wake."""
+    for _ in range(max_skips + 1):
+        e = _claim_once(cfg)
+        if e is None:
+            return None
+        try:
+            project, room = validate_delivery_scope(cfg, e)
+        except ValueError as exc:
+            msg = str(exc)
+            if msg in ("Project outside allowed scope", "Room outside allowed scope"):
+                ack(cfg, e, "failed", error=msg)
+                continue
+            raise
+        senders = allowed_senders_for(cfg, project, room)
+        if e.get("from") not in senders:
+            ack(cfg, e, "failed", error="Sender not authorised for room")
+            continue
+        return e
+    return None
 
 
 def ack(cfg, e, state, **extra):
@@ -196,14 +209,20 @@ def reply(cfg, state, body):
         if not body.strip() or len(body) > 16000:
             raise ValueError("Invalid reply length")
         enc = urllib.parse.quote(project, safe="")
-        result = request(
-            f"projects/{enc}/messages",
-            cfg["agent_token"],
-            {"thread_id": room, "to": e["from"], "kind": "result",
-             "subject": f"Reply to #{e['message_id']}", "body": body,
-             "refs": [ref]},
-            base=_cfg_base(cfg),
-        )
+        try:
+            result = request(
+                f"projects/{enc}/messages",
+                cfg["agent_token"],
+                {"thread_id": room, "to": e["from"], "kind": "result",
+                 "subject": f"Reply to #{e['message_id']}", "body": body,
+                 "refs": [ref]},
+                base=_cfg_base(cfg),
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403:
+                state.unlink(missing_ok=True)
+                raise PermissionError("Agent is no longer authorized to reply in this room") from exc
+            raise
     # The router also reconciles this reference if the response/ACK is lost.
     try:
         ack(cfg, e, "replied", reply_message_id=result["id"])

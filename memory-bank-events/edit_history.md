@@ -2,6 +2,12 @@
 
 # Edit History
 
+- **2026-12-25 19:49:37 GMT+5:30** (evening) [T5]: Resolved both Astra T5c review findings: (1) Server-side membership revalidation and revocation on room/team removal — Router._revoke_ineligible_deliveries() revokes active deliveries on policy/default_team/project removal, Router.can_agent_post() blocks late scoped-agent posts with HTTP 403 on both /messages and /tool/post_message, Router.ack() revalidates room membership returning 409 on revoked deliveries, and agent_bus_dotmail_client.py clears pending.json on 403; (2) agent_bus_dotmail_client.claim() now skips ineligible deliveries (bounded loop, max_skips=20) inside the same wake so an unauthorized message queued ahead of an eligible message cannot waste the 31-minute cooldown. Verified 63/63 Python tests passing.
+  - Modified: `agent_bus_dotmail_client.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `memory-bank/implementation-details/dotmail-email-wake.md`
+  - Modified: `tests/test_dotmail.py`
 - **2026-12-25 19:40:34 GMT+5:30** (evening) [T5]: Implemented T5c room-aware Emmy dotmail notifier (agent_bus_dotmail.py pending_multi/validate_instance_scope) and cloud client (agent_bus_dotmail_client.py room_aware mode, ?once=1 single-claim SSE, from_owner/owner_authorized_action tagging, chat_only enforcement, preserved owner-only test room & single global 31-min cooldown), plus SSE disconnect lease-release hardening (Router.release_lease + ?once=1 + MSG_PEEK in agent_bus_mcp.py). Verified 63/63 Python tests passing; live Emmy scope intentionally untouched pending coordination with Emmy.
   - Modified: `agent_bus_dotmail.py`
   - Modified: `agent_bus_dotmail_client.py`

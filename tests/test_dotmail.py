@@ -283,3 +283,54 @@ class DotmailTests(unittest.TestCase):
         self.assertEqual(board["messages"][0]["from"], "dot")
         self.assertEqual(board["messages"][0]["to"], "claude")
         self.assertEqual(board["messages"][1]["deliveries"][0]["state"], "replied")
+
+        # Astra Finding 2: An ineligible message queued ahead of an eligible message must NOT
+        # consume the wake opportunity — a single get_request() skips the ineligible delivery
+        # and immediately claims the eligible research delivery.
+        req("projects/agent-bus/messages", {"thread_id": "emmy-dotmail-test", "agent": "claude", "to": "dot", "subject": "skip", "body": "disallowed peer"})
+        req("projects/thermal/messages", {"thread_id": tid, "agent": "claude", "to": "dot", "kind": "question", "subject": "Follow-up", "body": "Ready for wake?"})
+        claimed2 = dot_client.get_request(cfg, state)
+        self.assertIsNotNone(claimed2)
+        self.assertEqual(claimed2["project"], "thermal")
+        self.assertEqual(claimed2["subject"], "Follow-up")
+
+        # Astra Finding 1: Removing dot from the room after claim must immediately revoke the
+        # active delivery, reject the reply with 403 (publishing nothing), reject late ack with 409,
+        # and clear pending.json.
+        saved_lease = json.loads(state.read_text())
+        req(f"projects/thermal/threads/{tid}/policy", {"membership": "custom", "participants": ["claude"]}, method="PATCH")
+        with self.assertRaises(PermissionError):
+            dot_client.reply(cfg, state, "Late unauthorized reply")
+        self.assertFalse(state.exists())
+
+        # Verify /tool/post_message is also rejected with 403 for removed agent
+        with self.assertRaises(urllib.error.HTTPError) as err_tool:
+            req(
+                "projects/thermal/tool/post_message",
+                {"agent": "dot", "args": {"thread_id": tid, "to": "claude", "kind": "result", "subject": "Late", "body": "Blocked"}},
+                dot_agent_tok,
+            )
+        self.assertEqual(err_tool.exception.code, 403)
+
+        # Verify late ack fails with 409 (Delivery revoked) and no unauthorized message was published
+        with self.assertRaises(urllib.error.HTTPError) as err_ack:
+            dot_client.ack(cfg, saved_lease, "failed", error="late")
+        self.assertEqual(err_ack.exception.code, 409)
+        board_after = req("projects/thermal/board")
+        self.assertFalse(any("Late unauthorized reply" in m["body"] for m in board_after["messages"]))
+        followup_msg = next(m for m in board_after["messages"] if m["subject"] == "Follow-up")
+        self.assertEqual(followup_msg["deliveries"][0]["state"], "failed")
+        self.assertIn("Removed from room", followup_msg["deliveries"][0]["error"])
+
+        # Also verify removing dot from project default_team revokes active inherit-room delivery
+        t_inh = req("projects/thermal/threads", {"title": "Inherit Room", "membership": "inherit"})
+        tid_inh = t_inh["thread_id"]
+        req("projects/thermal/messages", {"thread_id": tid_inh, "agent": "claude", "to": "dot", "kind": "question", "subject": "Inh", "body": "Team check"})
+        claimed3 = dot_client.get_request(cfg, state)
+        self.assertIsNotNone(claimed3)
+        req("projects/thermal", {"default_team": ["claude"]}, method="PATCH")
+        with self.assertRaises(PermissionError):
+            dot_client.reply(cfg, state, "Should be blocked after team removal")
+        self.assertFalse(state.exists())
+        board_inh = req("projects/thermal/board")
+        self.assertFalse(any("Should be blocked after team removal" in m["body"] for m in board_inh["messages"]))

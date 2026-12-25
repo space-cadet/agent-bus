@@ -591,6 +591,8 @@ class Router:
                     for a, m in clean_auth.items()
                 }
                 self._enforce_downgrades(c, slug, eff_modes, now, reason="Workspace access revoked")
+            if "default_team" in patch:
+                self._revoke_ineligible_deliveries(c, slug, now=now, reason="Removed from project team")
             updated = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
             return self._project_row_to_dict(c, updated, now)
 
@@ -610,6 +612,7 @@ class Router:
             )
             if cur.rowcount > 0:
                 self._enforce_downgrades(c, slug, {}, now, reason="Project removed from Agent Hub")
+                self._revoke_ineligible_deliveries(c, slug, now=now, reason="Project removed from Agent Hub")
             return {"ok": True, "slug": slug, "removed": cur.rowcount > 0, "files_untouched": True}
 
     @staticmethod
@@ -688,6 +691,54 @@ class Router:
             "SELECT removed FROM projects WHERE slug=?", (project,)
         ).fetchone()
         return bool(row and int(row["removed"]) == 1)
+
+    @classmethod
+    def _revoke_ineligible_deliveries(cls, c, project, room=None, now=None, reason="Removed from room"):
+        """Revoke active in-flight deliveries whose agent is no longer an eligible room member."""
+        now_t = time.time() if now is None else now
+        if room is not None:
+            active_rows = c.execute(
+                """SELECT id, room, agent FROM deliveries
+                   WHERE project=? AND room=? AND state IN ('sent','delivered','processing')
+                     AND revoked=0 AND (expires IS NULL OR expires>?)""",
+                (project, room, now_t),
+            ).fetchall()
+        else:
+            active_rows = c.execute(
+                """SELECT id, room, agent FROM deliveries
+                   WHERE project=? AND state IN ('sent','delivered','processing')
+                     AND revoked=0 AND (expires IS NULL OR expires>?)""",
+                (project, now_t),
+            ).fetchall()
+        revoked_ids = []
+        proj_removed = cls._is_project_removed(c, project)
+        for r in active_rows:
+            pol = cls.policy(c, project, r["room"])
+            members = cls._effective_members(c, project, pol, {r["agent"]})
+            if proj_removed or pol.get("autonomy") != "auto" or r["agent"] not in members:
+                c.execute(
+                    """UPDATE deliveries
+                       SET revoked=1, cancel_notified=0, state='failed',
+                           error=?, lease=NULL, expires=0, updated=?
+                       WHERE id=?""",
+                    (reason, now_t, r["id"]),
+                )
+                revoked_ids.append(r["id"])
+        return revoked_ids
+
+    def can_agent_post(self, project, room, agent):
+        """Revalidate whether an agent is currently authorized to post in (project, room)."""
+        name(project)
+        name(room)
+        name(agent)
+        with self.db(write=False) as c:
+            if self._is_project_removed(c, project):
+                return False, "Project removed from Agent Hub"
+            policy = self.policy(c, project, room)
+            members = self._effective_members(c, project, policy, {agent})
+            if agent not in members:
+                return False, "Agent is no longer an authorized member of this room"
+            return True, ""
 
     @staticmethod
     def _effective_members(c, project, policy, eligible_agents):
@@ -978,6 +1029,9 @@ class Router:
                     "INSERT OR REPLACE INTO policies VALUES(?,?,?)",
                     (project, room, json.dumps(policy)),
                 )
+                self._revoke_ineligible_deliveries(
+                    c, project, room=room, reason="Removed from room or autonomy paused"
+                )
             return policy
 
     def sync(self, project):
@@ -1228,6 +1282,11 @@ class Router:
             )
             reply = None
             if state == "replied":
+                if self._is_project_removed(c, r["project"]):
+                    raise ValueError("Delivery revoked")
+                pol = self.policy(c, r["project"], r["room"])
+                if r["agent"] not in self._effective_members(c, r["project"], pol, {r["agent"]}):
+                    raise ValueError("Delivery revoked")
                 reply = body["reply_message_id"]
                 with self.messages(r["project"]) as m:
                     msg = m.execute(

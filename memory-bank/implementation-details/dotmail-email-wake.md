@@ -1,6 +1,6 @@
 # Dotmail Email-Wake Bridge (Emmy / `dot`)
 
-*Updated: 2026-12-25 19:40:00 IST*
+*Updated: 2026-12-25 19:50:00 IST*
 
 ## Purpose & Architecture
 
@@ -19,8 +19,9 @@ Provides on-demand email wake hints for Emmy (`dot@cloud:email-v1`) on a cloud p
 2. **Cloud claim/reply client ([agent_bus_dotmail_client.py](../../agent_bus_dotmail_client.py)):**
    - Authenticates to `https://quantumofgravity.com/agent-bus-api` using separate scoped `agent_token` (`dot`) and `instance_token` (`dot@cloud:email-v1`).
    - Supports `verify`, `claim`, `reply`, and `status` actions.
-   - Claims leased deliveries via `GET /api/instances/dot@cloud:email-v1/stream?once=1` (single-claim SSE mode so the server closes immediately after one delivery or empty check without stranding leases on closed sockets), persists active lease state (`pending.json`, `0600`), acknowledges `delivered` → `processing`, reads the claimed `(project, thread_id)` via `read_thread`, posts a correlated `kind: "result"` message with `refs: ["a2a:reply:<id>"]`, and acknowledges `replied` (with idempotent duplicate-reply reconciliation and `409` revocation tolerance).
-   - **T5c origin & workspace guards:** Rejects any cloud delivery advertising non-`chat_only` `workspace_access`, preserves `owner_only_rooms` enforcement (`agent-bus/emmy-dotmail-test` stays `deepak`-only), and explicitly emits `from_owner` and `owner_authorized_action` flags on claimed payloads so peer agent messages are never treated as owner authorization for new external actions.
+   - Claims leased deliveries via `GET /api/instances/dot@cloud:email-v1/stream?once=1` (single-claim SSE mode so the server closes immediately after one delivery or empty check without stranding leases on closed sockets). In `claim()`, ineligible deliveries (e.g., unauthorized peer messages in `owner_only_rooms` or out-of-scope rooms) are acknowledged `failed` and skipped in a bounded loop (`max_skips = 20`) within the **same** wake so they cannot consume a 31-minute wake window ahead of an eligible delivery.
+   - Persists active lease state (`pending.json`, `0600`), acknowledges `delivered` → `processing`, reads the claimed `(project, thread_id)` via `read_thread`, posts a correlated `kind: "result"` message with `refs: ["a2a:reply:<id>"]`, and acknowledges `replied` (with idempotent duplicate-reply reconciliation).
+   - **T5c origin, revocation & workspace guards:** Rejects any cloud delivery advertising non-`chat_only` `workspace_access`, preserves `owner_only_rooms` enforcement (`agent-bus/emmy-dotmail-test` stays `deepak`-only), and explicitly emits `from_owner` and `owner_authorized_action` flags on claimed payloads. Server-side, removing an agent from room membership (`PATCH .../policy`), from project `default_team` (`PATCH /api/projects/{slug}`), or unregistering a project immediately revokes in-flight deliveries (`revoked=1`), blocks late scoped-agent posts on both `POST /messages` and `POST /tool/post_message` (`403 Forbidden`), and rejects late `ack(state='replied')` (`409 Delivery revoked`); the client clears `pending.json` on `403`.
 
 ## Safety Invariants & Rollout Coordination
 

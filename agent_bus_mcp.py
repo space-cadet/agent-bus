@@ -2960,6 +2960,11 @@ def run_serve(argv: list[str]) -> int:
                     with scoped_context(bus_dir=safe_project_dir(slug), agent=caller, aliases=aliases):
                         init_db()
                         if action == "messages":
+                            if role == "agent":
+                                tid = str(body.get("thread_id") or "general").strip() or "general"
+                                ok_post, deny_reason = router.can_agent_post(slug, tid, caller)
+                                if not ok_post:
+                                    raise PermissionError(deny_reason)
                             res = tool_post_message(body)
                             agents_dir.touch(caller, "post_message", slug)
                             if caller == "deepak":
@@ -3015,6 +3020,12 @@ def run_serve(argv: list[str]) -> int:
                     aliases = set(body.get("aliases") or [])
                     with scoped_context(bus_dir=safe_project_dir(slug), agent=caller, aliases=aliases):
                         init_db()
+                        if tool_name == "post_message" and role == "agent":
+                            t_args = body.get("args") or {}
+                            tid = str(t_args.get("thread_id") or "general").strip() or "general"
+                            ok_post, deny_reason = router.can_agent_post(slug, tid, caller)
+                            if not ok_post:
+                                raise PermissionError(deny_reason)
                         res = fn(body.get("args") or {})
                     if tool_name == "post_message":
                         sync_after_post(slug)
