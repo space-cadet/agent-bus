@@ -100,3 +100,6 @@ class ListenerTests(unittest.TestCase):
     def test_process(self):
         cmd = [sys.executable, "-c", "import sys;print(sys.stdin.read())"]
         self.assertEqual(listener.run_command(cmd, "$(echo test)", 5), "$(echo test)")
+        login_cmd = [sys.executable, "-c", "import sys;print('Not logged in · Please run /login');sys.exit(1)"]
+        with self.assertRaisesRegex(RuntimeError, "authentication expired"):
+            listener.run_command(login_cmd, "", 5)

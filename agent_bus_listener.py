@@ -50,7 +50,18 @@ def run_command(argv, prompt, timeout, cwd=None):
             p.wait()
             raise
     if p.returncode:
-        reason = " (authentication expired)" if "OAuth session expired" in out + err else ""
+        combined = (out + "\n" + err).lower()
+        auth_markers = (
+            "oauth session expired",
+            "not logged in",
+            "please run /login",
+            "authentication_error",
+        )
+        reason = (
+            " (authentication expired)"
+            if any(m in combined for m in auth_markers)
+            else ""
+        )
         raise RuntimeError(f"adapter exited {p.returncode}{reason}")
     return out.strip()
 

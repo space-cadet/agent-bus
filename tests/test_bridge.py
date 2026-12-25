@@ -147,6 +147,14 @@ class BridgeHelpersTests(unittest.TestCase):
                     "p",
                 )
 
+            (repo / "README.md").write_text("# Demo\n")
+            (repo / ".env").write_text("SECRET=1\n")
+            (repo / "memory-bank").mkdir()
+            (repo / "memory-bank" / "activeContext.md").write_text("ok\n")
+            (repo / "memory-bank-events" / "events").mkdir(parents=True)
+            (repo / "memory-bank-events" / "session_cache.md").write_text("ok\n")
+            (repo / "memory-bank-events" / "events" / "01.json").write_text("{}\n")
+
             msg = make_msg(1, "deepak", "claude", "check status")
             ws = bridge.resolve_workspace(cfg, "thermal-intertwiners")
             no_ws_prompt = bridge.build_prompt(
@@ -165,6 +173,25 @@ class BridgeHelpersTests(unittest.TestCase):
             )
             self.assertIn(f"Authorized read-only research workspace: {repo}", ws_prompt)
             self.assertIn("Do not modify files", ws_prompt)
+            self.assertIn("memory-bank/activeContext.md", ws_prompt)
+            self.assertIn("memory-bank-events/session_cache.md", ws_prompt)
+            self.assertNotIn(".env", ws_prompt)
+            self.assertNotIn("01.json", ws_prompt)
+            self.assertNotIn("headless Antigravity sandbox", ws_prompt)
+
+            agy_ws_prompt = bridge.build_prompt(
+                "neon",
+                "neon@mac:room1",
+                "thermal-intertwiners",
+                "numerics",
+                msg,
+                [msg],
+                {"senders": ["deepak"], "session_driver": "agy"},
+                workspace=ws,
+            )
+            self.assertIn("headless Antigravity sandbox", agy_ws_prompt)
+            self.assertIn("read_file", agy_ws_prompt)
+            self.assertIn("NEVER call any MCP tools", agy_ws_prompt)
 
             claude_cfg = {
                 "session_driver": "claude",
@@ -252,7 +279,52 @@ class BridgeHelpersTests(unittest.TestCase):
         })
         with self.assertRaisesRegex(RuntimeError, "print_timeout"):
             bridge.extract_agy_json(timeout_stream)
+        denied_stream = "\n".join([
+            json.dumps({"event": "init", "conversation_id": "cid-2"}),
+            json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "step_type": "tool",
+                    "state": "DENIED",
+                    "tool_name": "agy-fast_fast/batch_search",
+                },
+            }),
+            json.dumps({
+                "event": "result",
+                "result": {"conversation_id": "cid-2", "status": "SUCCESS", "response": ""},
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "Headless tool permission denied.*batch_search"):
+            bridge.extract_agy_json(denied_stream)
+        empty_stream = json.dumps({
+            "event": "result",
+            "result": {"conversation_id": "cid-3", "status": "SUCCESS", "response": ""},
+        })
+        with self.assertRaisesRegex(RuntimeError, "Empty agy reply"):
+            bridge.extract_agy_json(empty_stream)
         self.assertEqual(bridge.extract_agy_json("plain"), ("plain", None))
+
+    def test_sanitize_adapter_error(self):
+        self.assertEqual(
+            bridge.sanitize_adapter_error(bridge.WorkspaceUnavailableError("missing /Volumes/Data/secret")),
+            "Workspace unavailable (directory not found or unmounted)",
+        )
+        self.assertEqual(
+            bridge.sanitize_adapter_error(bridge.subprocess.TimeoutExpired(["agy"], 90)),
+            "Adapter timed out",
+        )
+        self.assertEqual(
+            bridge.sanitize_adapter_error(RuntimeError("Headless tool permission denied (agy-fast_fast/batch_search)")),
+            "Headless tool permission denied (agy-fast_fast/batch_search)",
+        )
+        self.assertEqual(
+            bridge.sanitize_adapter_error(RuntimeError("agy failed: cannot open /Users/deepak/secret.txt")),
+            "agy failed: cannot open <path>",
+        )
+        self.assertEqual(
+            bridge.sanitize_adapter_error(RuntimeError("internal traceback detail")),
+            "Local adapter failed",
+        )
 
 
 class BridgeHandleTests(unittest.TestCase):
@@ -395,6 +467,60 @@ class BridgeHandleTests(unittest.TestCase):
                 self.assertIn("agy-conv-77", calls[1][0])
                 self.assertEqual(calls[0][2], calls[1][2])
 
+    def test_failed_reply_does_not_persist_new_session_id(self):
+        agy_cfg = {
+            "mode": "reply",
+            "session_driver": "agy",
+            "senders": ["deepak", "neon"],
+            "command": ["agy", "--no-server", "--input-format", "stream-json", "--output-format", "stream-json"],
+            "registration": {
+                "agent": "neon",
+                "instance_id": "neon@mac:room1",
+                "conversations": [],
+                "project_defaults": {"agent-bus": "neon-persistent"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            b, _, acks = self._make_bridge(tmp, agy_cfg, [make_msg(1, "deepak", "neon", "first")])
+            empty_stream = "\n".join([
+                json.dumps({"event": "init", "conversation_id": "agy-conv-empty"}),
+                json.dumps({"event": "result", "result": {"conversation_id": "agy-conv-empty", "status": "SUCCESS", "response": ""}}),
+            ])
+            with patch.object(bridge, "run_command", return_value=empty_stream):
+                with self.assertRaisesRegex(RuntimeError, "Empty agy reply"):
+                    b.handle(self._event("d1", 1, agent="neon", target="neon-persistent"))
+            self.assertNotIn("agent-bus/r1", b.state.get("sessions", {}))
+            self.assertEqual(acks[-1][1]["error"], "Empty agy reply")
+
+            oversized_stream = "\n".join([
+                json.dumps({"event": "init", "conversation_id": "agy-conv-big"}),
+                json.dumps({"event": "result", "result": {"conversation_id": "agy-conv-big", "status": "SUCCESS", "response": "x" * (bridge.MAX_REPLY_CHARS + 1)}}),
+            ])
+            with patch.object(bridge, "run_command", return_value=oversized_stream):
+                with self.assertRaisesRegex(RuntimeError, "Invalid reply"):
+                    b.handle(self._event("d2", 1, agent="neon", target="neon-persistent"))
+            self.assertNotIn("agent-bus/r1", b.state.get("sessions", {}))
+
+        codex_cfg = {
+            "mode": "reply",
+            "session_driver": "codex",
+            "senders": ["deepak", "codex"],
+            "command": ["codex", "exec", "--sandbox", "read-only", "-"],
+            "registration": {
+                "agent": "codex",
+                "instance_id": "codex@mac:room1",
+                "conversations": [],
+                "project_defaults": {"agent-bus": "codex-ephemeral"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            b, _, _ = self._make_bridge(tmp, codex_cfg, [make_msg(1, "deepak", "codex", "first")])
+            empty_codex = json.dumps({"type": "thread.started", "thread_id": "codex-thr-empty"})
+            with patch.object(bridge, "run_command", return_value=empty_codex):
+                with self.assertRaisesRegex(RuntimeError, "Invalid reply"):
+                    b.handle(self._event("d1", 1, agent="codex", target="codex-ephemeral"))
+            self.assertNotIn("agent-bus/r1", b.state.get("sessions", {}))
+
     def test_pending_clears_after_failure_and_blocks_duplicate_crash_guard(self):
         cfg = {
             "mode": "reply",
@@ -414,6 +540,17 @@ class BridgeHandleTests(unittest.TestCase):
                     b.handle(self._event("d1", 1))
             self.assertNotIn("agent-bus/r1", b.state.get("pending_deliveries", {}))
             self.assertEqual(acks[-1][1]["state"], "failed")
+            self.assertEqual(acks[-1][1]["error"], "Local adapter failed")
+
+            # Missing/unmounted workspace surfaces a sanitized explanation without leaking host path
+            b.cfg["project_workspaces"] = {"agent-bus": {"path": str(Path(tmp) / "unmounted"), "mode": "read_only"}}
+            with self.assertRaises(bridge.WorkspaceUnavailableError):
+                b.handle(self._event("d2", 1))
+            self.assertEqual(
+                acks[-1][1]["error"],
+                "Workspace unavailable (directory not found or unmounted)",
+            )
+            b.cfg.pop("project_workspaces", None)
 
             b.state["pending_deliveries"]["agent-bus/r1"] = "d1"
             self.assertFalse(b.handle(self._event("d1", 1)))

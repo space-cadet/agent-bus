@@ -2,6 +2,23 @@
 
 # Edit History
 
+- **2026-12-25 15:31:53 GMT+5:30** (afternoon) [T9]: Implemented Phase 1 fix for Neon headless agy read-only workspace failure and sanitized adapter errors (agent_bus_bridge.py, tests/test_bridge.py — 42/42 passing). Added bounded read-only workspace file index (summarize_workspace_files), explicit read_file-only sandbox guidance for agy, denied-tool/empty-reply detection in extract_agy_json(), path-redacted sanitize_adapter_error() for ack('failed'), and ValueError handling in Bridge.run() for unmounted drives. Verified locally reading 8 thermal-intertwiners Memory Bank files via headless agy; cleared stale neon room session and restarted all three Mac LaunchAgents.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `memory-bank/activeContext.md`
+  - Modified: `memory-bank/implementation-details/vps-instance-routing.md`
+  - Modified: `memory-bank/productContext.md`
+  - Modified: `memory-bank/projectbrief.md`
+  - Modified: `memory-bank/techContext.md`
+  - Modified: `tests/test_bridge.py`
+  - Created: `memory-bank/implementation-details/chat-identity-and-lifecycle.md`
+  - Created: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Created: `memory-bank/implementation-details/remote-execution-and-cloud-agents.md`
+  - Created: `memory-bank/implementation-details/remote-workspace-roadmap.md`
+- **2026-12-25 15:25:33 GMT+5:30** (afternoon) [T9]: Aligned Remote Workspace multi-phase roadmap (Phases 0-9; Release 1 = Phases 1-5) with 4-state host/workspace split, Release 1 additions A-C (session auto-invalidation on permission change, explicit inherit/custom/all membership modes, team propagation), optional room titles, and decision to keep super-chat independent for now. Created remote-workspace-roadmap.md and refreshed activeContext/projectbrief/productContext.
+  - Modified: `memory-bank/activeContext.md`
+  - Modified: `memory-bank/productContext.md`
+  - Modified: `memory-bank/projectbrief.md`
+  - Created: `memory-bank/implementation-details/remote-workspace-roadmap.md`
 - **2026-12-25 14:06:25 GMT+5:30** (afternoon) [T9]: Recorded Emmy/Dotmail email-wake bridge (agent_bus_dotmail.py, agent_bus_dotmail_client.py, deploy/agent-bus-dotmail.service, tests/test_dotmail.py — verified #109->#110, #111->#112-114, #116->#117 in agent-bus/emmy-dotmail-test), implemented and deployed wildcard '*' project routing with explicit room-policy gating (agent_bus_router.py, agent_bus_bridge.py, tests/test_router.py; VPS rollout-20261225-wildcard/ backup; thermal-intertwiners/numerics policy), and added host-local read-only project_workspaces access (agent_bus_bridge.py, tests/test_bridge.py — 41/41 passing; mapped thermal-intertwiners on Mac adapters). Live #47 verified claude (#48-#49) and codex (#50-#51) reading Memory Bank directly; traced neon delivery #67 failure to headless agy MCP permission denial on agy-fast_fast/batch_search. Documented Dotmail in memory-bank/implementation-details/dotmail-email-wake.md and updated knowledge docs.
   - Modified: `agent_bus_bridge.py`
   - Modified: `agent_bus_router.py`

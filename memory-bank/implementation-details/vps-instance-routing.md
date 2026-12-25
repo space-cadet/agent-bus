@@ -208,12 +208,20 @@ three Mac LaunchAgents:
     (`read_only`) across all three Mac adapters (`.pre-workspace` backups) and cleared
     only stale `thermal-intertwiners/numerics` bridge sessions so CLI sessions start
     in the repo `cwd`.
-- **Verification (41/41 unit tests + live `thermal-intertwiners/numerics` `#47`):**
+- **Verification (42/42 unit tests + live `thermal-intertwiners/numerics` `#47` + local `agy` dry-run):**
   - `claude` (`#48`, `#49`) and `codex` (`#50`, `#51`) read the
     `thermal-intertwiners` Memory Bank directly and replied cleanly.
-  - **Open bug on `neon` (`delivery #67`, `"Local adapter failed"`):** headless
-    `agy --no-server --sandbox --mode plan` followed global `agy-fast` rules,
-    attempted MCP `agy-fast_fast/batch_search`, hit a headless permission denial,
-    and exited with an empty `result.response` (`Adapter error: Invalid reply`).
-    Needs an `agy`-side fix (built-in file tools only / no MCP calls) plus
-    sanitized error surfacing in `agent_bus_bridge.py`.
+  - **Fixed `neon` headless `agy` workspace failure (Phase 1, 2026-12-25):**
+    Headless `agy --no-server --sandbox --mode plan --add-dir <repo>` only
+    auto-allowlists built-in `read_file` (MCP `agy-fast_fast/*` and
+    `run_command` require interactive approval). Updated `agent_bus_bridge.py`
+    with `summarize_workspace_files()` (bounded top-level + Memory Bank +
+    manuscript index excluding secrets/caches), an explicit `read_file`-only
+    instruction for `agy`, denied-tool / empty-reply detection in
+    `extract_agy_json()`, `sanitize_adapter_error()` for meaningful path-free
+    `ack("failed")` reporting (including `WorkspaceUnavailableError`), and
+    `ValueError` handling in `Bridge.run()` so unmounted external volumes do
+    not crash the daemon. Verified locally against `thermal-intertwiners`
+    (read 8 Memory Bank files via `read_file` in 43s with `conv_id` captured);
+    restarted all three Mac LaunchAgents and cleared stale `neon`
+    `thermal-intertwiners/numerics` session — ready for live 3/3 verification.

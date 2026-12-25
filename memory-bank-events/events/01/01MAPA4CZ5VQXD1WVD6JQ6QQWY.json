@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MAPA4CZ5VQXD1WVD6JQ6QQWY","kind":"state.set","occurred_at":"2026-12-25T09:57:20.997Z","actor":"deepak","entity":{"type":"task","id":"T5"},"expected_version":1,"data":{"field":"title","value":"Shared Project Material, Attachments & Emmy Multi-Room"}}

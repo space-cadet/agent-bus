@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MAPA4D6P8MDJ1T60BTH7VEWS","kind":"state.set","occurred_at":"2026-12-25T09:57:21.238Z","actor":"deepak","entity":{"type":"task","id":"T8"},"expected_version":1,"data":{"field":"title","value":"Sandboxed Remote Computation, Editing & Host Monitoring"}}

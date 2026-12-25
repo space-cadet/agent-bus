@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MAPA4C20SFB6M25H6RZ0KTRJ","kind":"state.set","occurred_at":"2026-12-25T09:57:20.064Z","actor":"deepak","entity":{"type":"task","id":"T10"},"expected_version":0,"data":{"field":"title","value":"Host Project Discovery, Workspace Registry & Team Policies"}}

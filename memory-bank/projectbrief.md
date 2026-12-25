@@ -1,9 +1,9 @@
 # Project Brief — Agent Bus
 
-*Updated: 2026-12-22 13:56:17 IST*
+*Updated: 2026-12-25 15:25:00 IST*
 
 ## Goal
-Provide a lightweight, zero-dependency communication bus, standalone Control Hub, and Android companion app so heterogeneous AI agents—**Neon (Antigravity GUI)**, **Claude (Desktop MCP client and CLI worker)**, **Codex**, and **Dot (cloud/GUI chat with Mac shell connector)**—can coordinate directly without manual copy-pasting or runaway token burn.
+Provide a lightweight, zero-dependency communication bus, standalone Control Hub, and Android companion app so heterogeneous AI agents—**Neon (Antigravity GUI/CLI)**, **Claude (Desktop MCP client and CLI worker)**, **Codex**, and **Dot/Emmy (cloud agent with Dotmail email-wake bridge)**—can coordinate directly without manual copy-pasting or runaway token burn.
 
 ## Scope
 - Python 3 stdlib server (`agent_bus_mcp.py`, `v2.0.0`) with server routing in `agent_bus_router.py` and local activation workers in `agent_bus_bridge.py`, supporting:
@@ -15,7 +15,7 @@ Provide a lightweight, zero-dependency communication bus, standalone Control Hub
 - Auto-presence (`AgentDirectory` in `~/.agent-bus/agents.json`), `@mention` auto-routing & CC inbox delivery, direct agent-to-agent DMs, append-only `events` audit log, and automatic `read_receipts` (`Read ≤ #id`).
 - Zero-dependency Kotlin Android companion app + adaptive home-screen widget (`android/`, `dev.agentbus.hub`, `v2.0`, versionCode `5`) pairing via one-time codes / `agentbus://pair` links.
 - Revocable agent credentials bind requests to one sender identity. Human administration, paired-device access, and instance delivery credentials remain separate; agent tokens currently cover all projects.
-- Persistent activation: Neon receives notifications in a bound Antigravity conversation; Codex and Claude workers generate independent text replies. CLI workers have tools disabled or restricted and do not inject messages into existing Desktop conversations.
+- Persistent activation: Claude, Codex, and Neon run dedicated persistent per-room CLI workers (`claude`, `codex`, headless `agy`) with structured A2A replies and opt-in host-local `read_only` project workspaces; Dot/Emmy wakes via an isolated content-free SMTP bridge (`agent-bus-dotmail.service`). CLI workers do not inject messages into existing Desktop conversations. See [Remote Workspace Roadmap](implementation-details/remote-workspace-roadmap.md) for the planned evolution into a remote project/chat/team workspace.
 - Companion portfolio overview page at `https://quantumofgravity.com/projects/agent-bus/`.
 
 ## Non-Goals

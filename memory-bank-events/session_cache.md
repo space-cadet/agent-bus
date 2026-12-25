@@ -2,42 +2,41 @@
 
 # Session Cache
 
-- **Events Applied**: 71
-- **Tasks Tracked**: 9
-- **Edits Recorded**: 15
+- **Events Applied**: 101
+- **Tasks Tracked**: 11
+- **Edits Recorded**: 17
 - **Unresolved Conflicts**: 0
 - **Latest Session File**: [sessions/2026-12-25-afternoon.md](sessions/2026-12-25-afternoon.md)
 - **Current Focus Task**: T9
-- **Latest Activity**: 2026-12-25 14:06:25 GMT+5:30 [T9] — Recorded Emmy/Dotmail email-wake bridge (agent_bus_dotmail.py, agent_bus_dotmail_client.py, deploy/agent-bus-dotmail.service, tests/test_dotmail.py — verified #109->#110, #111->#112-114, #116->#117 in agent-bus/emmy-dotmail-test), implemented and deployed wildcard '*' project routing with explicit room-policy gating (agent_bus_router.py, agent_bus_bridge.py, tests/test_router.py; VPS rollout-20261225-wildcard/ backup; thermal-intertwiners/numerics policy), and added host-local read-only project_workspaces access (agent_bus_bridge.py, tests/test_bridge.py — 41/41 passing; mapped thermal-intertwiners on Mac adapters). Live #47 verified claude (#48-#49) and codex (#50-#51) reading Memory Bank directly; traced neon delivery #67 failure to headless agy MCP permission denial on agy-fast_fast/batch_search. Documented Dotmail in memory-bank/implementation-details/dotmail-email-wake.md and updated knowledge docs.
+- **Latest Activity**: 2026-12-25 15:31:53 GMT+5:30 [T9] — Implemented Phase 1 fix for Neon headless agy read-only workspace failure and sanitized adapter errors (agent_bus_bridge.py, tests/test_bridge.py — 42/42 passing). Added bounded read-only workspace file index (summarize_workspace_files), explicit read_file-only sandbox guidance for agy, denied-tool/empty-reply detection in extract_agy_json(), path-redacted sanitize_adapter_error() for ack('failed'), and ValueError handling in Bridge.run() for unmounted drives. Verified locally reading 8 thermal-intertwiners Memory Bank files via headless agy; cleared stale neon room session and restarted all three Mac LaunchAgents.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-25 14:06:25 GMT+5:30
-- **Summary**: Dotmail email-wake bridge (isolated to agent-bus/emmy-dotmail-test, 31-min cooldown), wildcard '*' routing with explicit room-policy gate, and host-local read-only workspace access are deployed live (41/41 unit tests passing). Claude and Codex verified reading thermal-intertwiners Memory Bank directly on #47; Neon failed delivery #67 due to headless agy invoking MCP agy-fast_fast/batch_search. All source/doc changes remain uncommitted on main (3da0888). Broader Hub/Android self-service architecture (accessing existing projects, standalone/project-less chats, add/remove projects/chats/agents, agent discovery, Emmy multi-room) needs further alignment before implementation.
+- **Recorded**: 2026-12-25 15:31:53 GMT+5:30
+- **Summary**: Phase 1 (Neon headless agy read-only workspace fix + sanitized adapter errors + unmounted-drive resilience) is implemented, unit-tested (42/42), verified locally against thermal-intertwiners (8 Memory Bank files read cleanly), and live on all three restarted Mac LaunchAgents. Standalone Remote Workspace tasks T10/T11 and refreshed T5-T8 plus 4 broad feature docs are recorded in the Memory Bank. Ready for live 3/3 verification in thermal-intertwiners/numerics, commit, and T10 start.
 
 ### Next
 
-- Fix Neon headless agy MCP permission-denial failure on read-only workspace turns and re-verify 3/3 Memory Bank reads in thermal-intertwiners/numerics.
-- Align on the user-facing mental model and plan for Hub/Android self-service management (existing projects, project-less chats, add/remove chats/projects/agents, agent discovery, Emmy multi-room, and super-chat alignment).
-- Review and commit the pending working-tree changes (Dotmail, wildcard routing, read-only workspaces, and Memory Bank updates).
-
-### Open Questions
-
-- What exact workflow should 'access my existing projects' support from phone/Web Hub (auto-discovered Mac folders, read-only vs compute/write, fresh sessions vs existing Desktop chats)?
-- How should obsidian-ai and super-chat UX/patterns inform or integrate with agent-bus?
+- Run live 3/3 verification in thermal-intertwiners/numerics from Hub/Android to confirm claude, codex, and neon all read the Memory Bank cleanly, then mark T9 completed.
+- Review and commit Phase 1 bridge fix, tests, and Memory Bank roadmap/task updates.
+- Start T10 (Host Project Discovery, Workspace Registry & Team Policies): build agent_bus_host.py, shared workspaces.json, session auto-invalidation, VPS catalog/4-state authorization, default teams, explicit inherit/custom/all membership, and room titles.
 
 ### References
 
-- `memory-bank/implementation-details/dotmail-email-wake.md`
+- `memory-bank/implementation-details/remote-workspace-roadmap.md`
+- `memory-bank/implementation-details/host-workspace-and-teams.md`
+- `memory-bank/implementation-details/chat-identity-and-lifecycle.md`
+- `memory-bank/implementation-details/remote-execution-and-cloud-agents.md`
 - `memory-bank/implementation-details/vps-instance-routing.md`
-- `memory-bank/activeContext.md`
-- `memory-bank/systemPatterns.md`
 - `memory-bank/techContext.md`
+- `memory-bank/activeContext.md`
 
 ## Active Tasks
 
-- **T5** (pending): Image & File Attachments
-- **T6** (pending): Thread Lifecycle & Unified Inbox
+- **T10** (pending): Host Project Discovery, Workspace Registry & Team Policies
+- **T11** (pending): Remote Workspace Web Hub & Android Client (Release 1)
+- **T5** (pending): Shared Project Material, Attachments & Emmy Multi-Room
+- **T6** (pending): Standalone Chats, Identity & Thread Lifecycle
 - **T7** (pending): Real-Time Mobile Push Alerts
-- **T8** (pending): Process-Monitor Host Health Integration
+- **T8** (pending): Sandboxed Remote Computation, Editing & Host Monitoring
 - **T9** (in_progress): VPS Instance Routing & Autonomous A2A/U2A Bridge

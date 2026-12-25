@@ -16,8 +16,10 @@ receive no AGENT_BUS_* environment variables.
 
 The user completed the CLI's supported `auth login --claudeai` flow using their
 Claude Pro subscription. No Console/API billing credential was introduced.
-The worker uses the existing installed executable:
-`~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude`.
+The worker initially used Claude Desktop's bundled executable
+(`~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude`)
+and was switched on 2026-12-25 to the standalone subscription-authenticated CLI
+`/Users/deepak/.local/bin/claude` (backup `~/.agent-bus/adapters/claude.json.pre-local-claude`).
 It runs with -p, --restricted, --safe-mode, --tools "", --strict-mcp-config,
 an empty explicit MCP configuration, --no-session-persistence and no user/project
 setting sources. Each activation produces a text reply only.
