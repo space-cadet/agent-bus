@@ -1,6 +1,6 @@
 # Remote Workspace Architecture & Roadmap
 
-*Updated: 2026-12-25 17:38:00 IST*
+*Updated: 2026-12-25 20:38:00 IST*
 
 Multi-phase architectural plan for evolving Agent Hub into a self-service remote workspace for managing projects, conversations, and teams of agents on top of Agent Bus (`T9`, incorporating `T5`–`T8`).
 
@@ -62,7 +62,7 @@ The VPS never sends arbitrary filesystem paths to the Mac; registration only bin
 6. **Storage model & global `chat_id` (deferred to Phase 6):** Release 1 retains per-project `bus.sqlite`. Before implementing standalone chats and chat moves in Phase 6, evaluate decoupling permanent `chat_id` storage from mutable project/workspace association (avoiding message-ID/ref/cursor remapping on moves and leaving room for future multi-project chats).
 7. **User-triggered per-agent context reset (Phase 6):** Use a VPS-stored `session_epoch` per `(project, thread_id, agent)` sent in SSE `activate` payloads; when the epoch advances, the adapter clears its local CLI session ID without requiring inbound Mac ports.
 8. **Four permission levels & computation boundary (Phase 8):** `Chat only`, `Read`, `Compute`, `Edit`. Numerical research jobs require real OS-level isolation, resource limits, cancellation, reproducible artifacts, and Process Monitor (`T8`) visibility — a scratch directory or Git worktree alone is not sufficient isolation. Keep conversation participation approval (`autonomy: "ask"`) distinct from operation-level approval (specific filesystem writes or computations). Start with multi-reader / single-writer per project.
-9. **Emmy / cloud expansion (Phase 7):** Preserve `agent-bus/emmy-dotmail-test`, enforce a single global 31-minute automatic wake cooldown, and use explicit room allowlists plus shared project material (`T5`) rather than wildcard routing.
+9. **Emmy / cloud expansion (Phase 7 / `T5c` live):** Preserve `agent-bus/emmy-dotmail-test` as owner-only (`owner_only_rooms`), enforce a single global 31-minute automatic wake cooldown across all rooms, gate multi-room routing on explicit owner-approved room policies (`mode: "room_aware"`, strict cloud `chat_only`, `from_owner`/`owner_authorized_action` tagging, server-side `403`/`409` removal enforcement), and keep mediated Mac reads separate in `T5d` + shared project material in `T5a`/`T5b`.
 
 ## 4. Phased Roadmap & Standalone Task Map
 
@@ -73,11 +73,12 @@ Each major area is tracked as its own standalone task (with 2–4 feature-based 
 | **0** | Client strategy — `super-chat` remains independent | `T9` | This doc | Decided |
 | **1** | Fix Neon headless `agy` read-only workspace failure & surface meaningful adapter errors; verify 3/3 Memory Bank reads | `T9` | [vps-instance-routing.md](vps-instance-routing.md) | Complete (`23a418e`) |
 | **2–3** | Mac host service (`agent_bus_host.py`), shared registry, session auto-invalidation, VPS catalog/4-state authorization, default teams, explicit `inherit`/`custom`/`all` membership, team propagation, and room display titles (`T10a`–`T10d`) | `T10` | [host-workspace-and-teams.md](host-workspace-and-teams.md) | Complete (`8476465`) |
-| **4–5** | Web Hub project browser, Project Workspace, `Agents` tab, Markdown/KaTeX, 3-way `Chat`/`Read`/`Write` folder permissions, Android parity, and Release 1 E2E verification (`T11a`–`T11d`) | `T11` | [host-workspace-and-teams.md](host-workspace-and-teams.md) | In progress (pending Android render fix & `T11d`) |
+| **4–5** | Web Hub project browser, Project Workspace, `Agents` tab, Markdown/KaTeX, side-by-side `Read`/`Write` folder permissions, Astra P0/P1 permissions/revocation/concurrency hardening, Android WebView rendering fix, and Release 1 E2E verification (`T11a`–`T11d`) | `T11` | [host-workspace-and-teams.md](host-workspace-and-teams.md) | In progress (`3865d68`; only `T11d` TimesArrow E2E remaining) |
 | **6** | Global `chat_id` evaluation, standalone chats, lifecycle (rename/pin/archive/delete/move), Unified Inbox/search, and epoch-based per-agent context reset (`T6a`–`T6d`) | `T6` | [chat-identity-and-lifecycle.md](chat-identity-and-lifecycle.md) | Planned |
-| **7** | Authenticated attachments, curated shared project material, Emmy multi-room allowlist (global 31-min cooldown), and mediated cloud read tools (`T5a`–`T5d`) | `T5` | [remote-execution-and-cloud-agents.md](remote-execution-and-cloud-agents.md) | Planned |
+| **7** | Authenticated attachments, curated shared project material, Emmy room-aware multi-room wake (`T5c`, live `#118→#119`), and mediated cloud read tools (`T5a`–`T5d`) | `T5` | [dotmail-email-wake.md](dotmail-email-wake.md) / [remote-execution-and-cloud-agents.md](remote-execution-and-cloud-agents.md) | In progress (`T5c` live in `5117931`; `T5a`/`T5b`/`T5d` remaining) |
 | **8** | Four-tier permissions, OS-enforced compute isolation, operation approvals, single-writer editing, new host project creation, and Process Monitor integration (`T8a`–`T8d`) | `T8` | [remote-execution-and-cloud-agents.md](remote-execution-and-cloud-agents.md) | Planned |
 | **9** | Real-time push/SSE mobile notifications and actionable background activity alerts (`T7a`–`T7b`) | `T7` | [android-hub-and-pairing.md](android-hub-and-pairing.md) | Planned |
+| **10** | Agent-native public onboarding, staged idempotent installer (`detect`, `init`, `setup-workers`, `setup-host`, `doctor`, disposable E2E `smoke-test`, WAL `backup`/`restore`/`upgrade`/`uninstall`) (`T12a`–`T12d`) | `T12` | [agent-native-onboarding.md](agent-native-onboarding.md) | Planned (spec created) |
 
 Release 1 covers **Phase 1 (`T9` wrap-up) + `T10` + `T11`**. Creating new project directories on the Mac from mobile is deferred to `T8c` so Release 1 preserves a strict read-only host boundary.
 

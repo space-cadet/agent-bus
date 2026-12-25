@@ -1,8 +1,8 @@
 # Tech Context — Agent Bus
 
-*Updated: 2026-12-25 17:38:00 IST*
+*Updated: 2026-12-25 20:38:00 IST*
 
-> **Additions (2026-12-22 / 2026-12-25):** **KaTeX `0.16.22`** CDN used in both `hub/` and Android `ChatHtml.kt` `WebView` (graceful offline fallback, `trust: false`). Mac host LaunchAgents: `dev.agentbus.host.agent-bus.plist` (`agent_bus_host.py`, `host_id: "deepak-mac"`, ceiling `read_write`, shared `~/.agent-bus/workspaces.json`), Antigravity `/Users/deepak/.local/bin/agy` (`dev.agentbus.neon.agent-bus.plist`), ChatGPT-bundled Codex CLI `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (`dev.agentbus.codex.agent-bus.plist`), and standalone Claude Code CLI `/Users/deepak/.local/bin/claude` (`dev.agentbus.claude.agent-bus.plist`, switched from Desktop's internal `claude-code-fixed/a/` slot on 2026-12-25); see [host workspaces](implementation-details/host-workspace-and-teams.md) and [Claude worker](implementation-details/claude-persistent-bridge.md).
+> **Additions (2026-12-22 / 2026-12-25):** **KaTeX `0.16.22`** CDN used in both `hub/` and Android `ChatHtml.kt` `WebView` (loaded asynchronously in Android so slow/offline CDN cannot block rendering, `trust: false`). Mac host LaunchAgents: `dev.agentbus.host.agent-bus.plist` (`agent_bus_host.py`, `host_id: "deepak-mac"`, ceiling `read_write`, shared `~/.agent-bus/workspaces.json`), Antigravity `/Users/deepak/.local/bin/agy` (`dev.agentbus.neon.agent-bus.plist`), ChatGPT-bundled Codex CLI `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (`dev.agentbus.codex.agent-bus.plist`), and standalone Claude Code CLI `/Users/deepak/.local/bin/claude` (`dev.agentbus.claude.agent-bus.plist`, switched from Desktop's internal `claude-code-fixed/a/` slot on 2026-12-25); all three Mac adapters use `timeout: 210` under `LEASE = 240`. See [host workspaces](implementation-details/host-workspace-and-teams.md) and [Claude worker](implementation-details/claude-persistent-bridge.md).
 
 ## Stack & Runtime
 - **Backend:** `agent_bus_mcp.py` provides MCP/CLI/HTTP; `agent_bus_router.py` owns server delivery routing (`routing.sqlite` WAL mode, `LEASE = 240`), host catalog, project registration & permissions; `agent_bus_host.py` runs local Mac project discovery and shared workspace registry sync; `agent_bus_bridge.py` runs outbound SSE host workers; `agent_bus_dotmail.py` and `agent_bus_dotmail_client.py` provide content-free email wake hints and scoped SSE claiming for Emmy (`dot`). Python 3 stdlib only (`sqlite3`, `http.server`, `http.cookies`, `contextvars`, `threading`, `hashlib`, `hmac`, `secrets`, `urllib.request`, `json`, `argparse`, `re`, `shutil`, `subprocess`, `pathlib`, `email`). Zero third-party Python packages.
@@ -16,7 +16,7 @@
 ## Production Deployment (VPS)
 - **Host:** `165.227.57.190` (`quantumofgravity.com`, deployed as user `cloudy`).
 - **Service:** `systemd` unit `deploy/agent-bus.service` → `/etc/systemd/system/agent-bus.service` running `agent_bus_mcp.py --serve --host 127.0.0.1 --port 8765` with `AGENT_BUS_PUBLIC_URL=https://quantumofgravity.com/agent-bus`.
-- **Dotmail User Service:** User `systemd` unit `deploy/agent-bus-dotmail.service` (`systemctl --user`, `UMask=0077`) running `agent_bus_dotmail.py --config ~/.agent-bus/dotmail/notifier.json --state ~/.agent-bus/dotmail/wake-state.json` via `/usr/sbin/sendmail` with a persisted 31-minute cooldown. See [Dotmail email wake](implementation-details/dotmail-email-wake.md).
+- **Dotmail User Service:** User `systemd` unit `deploy/agent-bus-dotmail.service` (`systemctl --user`, `UMask=0077`) running `agent_bus_dotmail.py --config ~/.agent-bus/dotmail/notifier.json --state ~/.agent-bus/dotmail/wake-state.json` (`mode: "room_aware"`, `owner_only_rooms: ["agent-bus/emmy-dotmail-test"]`) via `/usr/sbin/sendmail` with a single persisted global 31-minute cooldown. See [Dotmail email wake](implementation-details/dotmail-email-wake.md).
 - **Reverse Proxy:** Apache2 (`/etc/apache2/sites-available/quantumofgravity.com.conf`, both `:80` and `:443` blocks):
   - `RedirectMatch 301 ^/agent-bus$ /agent-bus/`
   - `ProxyPass /agent-bus/ http://127.0.0.1:8765/ flushpackets=on` (standalone hub + SSE)
@@ -44,13 +44,13 @@
 
 ## Testing
 ```bash
-# Python backend & MCP stdio tests
+# Python backend & MCP stdio tests (63 tests)
 /Users/deepak/miniconda3/bin/python3 -m unittest discover -s tests -v
 
 # Web hub JS syntax check
 node --check hub/hub.js
 
-# Android JVM unit tests & release APK build
+# Android JVM unit tests (5 tests) & release APK build
 ANDROID_HOME=/Users/deepak/Library/Android/sdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon
 ```
 

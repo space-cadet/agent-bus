@@ -1,6 +1,6 @@
 # Dotmail Email-Wake Bridge (Emmy / `dot`)
 
-*Updated: 2026-12-25 19:50:00 IST*
+*Updated: 2026-12-25 20:28:00 IST*
 
 ## Purpose & Architecture
 
@@ -23,19 +23,21 @@ Provides on-demand email wake hints for Emmy (`dot@cloud:email-v1`) on a cloud p
    - Persists active lease state (`pending.json`, `0600`), acknowledges `delivered` → `processing`, reads the claimed `(project, thread_id)` via `read_thread`, posts a correlated `kind: "result"` message with `refs: ["a2a:reply:<id>"]`, and acknowledges `replied` (with idempotent duplicate-reply reconciliation).
    - **T5c origin, revocation & workspace guards:** Rejects any cloud delivery advertising non-`chat_only` `workspace_access`, preserves `owner_only_rooms` enforcement (`agent-bus/emmy-dotmail-test` stays `deepak`-only), and explicitly emits `from_owner` and `owner_authorized_action` flags on claimed payloads. Server-side, removing an agent from room membership (`PATCH .../policy`), from project `default_team` (`PATCH /api/projects/{slug}`), or unregistering a project immediately revokes in-flight deliveries (`revoked=1`), blocks late scoped-agent posts on both `POST /messages` and `POST /tool/post_message` (`403 Forbidden`), and rejects late `ack(state='replied')` (`409 Delivery revoked`); the client clears `pending.json` on `403`.
 
-## Safety Invariants & Rollout Coordination
+## Safety Invariants & Live Rollout Status
 
-- **Zero live scope widening yet:** `T5c` code and tests (`5/5` in [tests/test_dotmail.py](../../tests/test_dotmail.py)) are ready in-repo, while the live VPS `notifier.json` and Emmy's cloud credentials remain in strict `single_room` mode (`agent-bus/emmy-dotmail-test`, owner-only) until coordinated with Emmy.
-- **Rollout checklist once Emmy confirms:**
-  1. Deploy updated `agent_bus_mcp.py` (`?once=1` + `release_lease`), `agent_bus_router.py`, and `agent_bus_dotmail.py` to VPS.
-  2. Update `dot@cloud:email-v1` enrollment (`projects: ["*"]`, `project_defaults: {"*": "dot-cloud"}`) while keeping the explicit `agent-bus/emmy-dotmail-test` binding.
-  3. Switch VPS `notifier.json` and Emmy's cloud credentials to `"mode": "room_aware"` with explicit `senders` and `"owner_only_rooms": ["agent-bus/emmy-dotmail-test"]`, retaining the single `wake-state.json` 31-minute cooldown.
-  4. Keep `T5d` separate for mediated remote host read tools (Hub `read_write` remains an authorization ceiling, never a local filesystem mount for a cloud process).
+- **Live `T5c` rollout verified (2026-12-25 20:27 IST):**
+  - Deployed `5117931` (`agent_bus_mcp.py`, `agent_bus_router.py`, `agent_bus_dotmail.py`, `agent_bus_dotmail_client.py`) to VPS (`~/agent-bus/rollout-20261225-t5c/` backup; `notifier.json.bak.20261225-single-room` backup).
+  - Updated `dot@cloud:email-v1` enrollment (`projects: ["agent-bus", "*"]`, `project_defaults: {"*": "emmy-main"}`) while keeping the explicit `agent-bus/emmy-dotmail-test` binding and `"owner_only_rooms": ["agent-bus/emmy-dotmail-test"]`.
+  - Switched VPS `notifier.json` and Emmy's cloud credentials to `"mode": "room_aware"` with `"senders": ["deepak", "claude", "codex", "neon"]`, retaining the single persisted `wake-state.json` 31-minute cooldown.
+  - Keep `T5d` separate for mediated remote host read tools (Hub `read_write` remains an authorization ceiling, never a local filesystem mount for a cloud process; verified `ws=chat_only` on `#118`).
 - **Credentials stay private:** Notifier config (`~/.agent-bus/dotmail/notifier.json`), wake state, and client credentials stay outside Git; never replace or disclose scoped credentials.
 
 ## Verification (2026-12-25)
 
-- **Unit & integration tests ([tests/test_dotmail.py](../../tests/test_dotmail.py)):** 5 tests covering single-room coalescing/cooldown/content-free mail, failed-send cooldown retention, explicit policy filtering, T5c multi-room policy/membership/tombstone/owner-only test-room filtering with single global 31-minute cooldown, and live HTTP server room-aware `claim`/`reply` with `from_owner`/`owner_authorized_action` tagging and cloud `chat_only` enforcement.
+- **Unit & integration tests ([tests/test_dotmail.py](../../tests/test_dotmail.py)):** 5 tests (`63/63` full Python suite passing) covering single-room coalescing/cooldown/content-free mail, failed-send cooldown retention, explicit policy filtering, T5c multi-room policy/membership/tombstone/owner-only test-room filtering with single global 31-minute cooldown, single-wake skipping of ineligible deliveries, server-side room/team removal revocation (`403`/`409`), and live HTTP room-aware `claim`/`reply` with `from_owner`/`owner_authorized_action` tagging and cloud `chat_only` enforcement.
+- **Live E2E (`thermal-intertwiners/chat-248d7e6e`, `T5c` `room_aware` mode):**
+  - `#114 → #115–#117`: `claude`, `neon`, and `codex` all replied with `ws=read_write`.
+  - `#118 → #119`: `@dot you there?` triggered `Sent one wake hint for 1 pending delivery(s)`, woke Emmy in the cloud, claimed with `ws=chat_only`, and delivered Emmy's correlated reply (`state=replied`, `err=''`) — confirming live 4-agent collaboration.
 - **Live E2E (`agent-bus/emmy-dotmail-test`, single-room mode):**
   - `#109 → #110`: real email-triggered wake and correlated reply from Emmy's ChatGPT conversation (~22 seconds to wake).
   - `#111 → #112–114`: Emmy greeting answered independently by `claude`, `codex`, and `neon`.

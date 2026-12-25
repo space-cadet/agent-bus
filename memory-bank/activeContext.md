@@ -1,6 +1,6 @@
 # Active Context — Agent Bus
 
-*Updated: 2026-12-25 15:25:00 IST*
+*Updated: 2026-12-25 20:38:00 IST*
 
 Current focus, task states, recent work and next steps are owned by the event
 store in `memory-bank-events/`. Load its generated
@@ -24,57 +24,55 @@ store in `memory-bank-events/`. Load its generated
   Agent tokens currently permit shared project reads across all projects; they
   bind identity and restrict actions rather than introducing private inbox storage.
 - **Worker behavior is explicit:** All three Mac LaunchAgents (`claude@mac:room1`,
-  `codex@mac:room1`, `neon@mac:room1`) now run dedicated persistent per-room
-  CLI sessions (`claude`, `codex`, `agy`) in `reply` mode with shared room
-  history, validated structured A2A replies, and per-session locks; they report
-  `wake_mode: "cli"` and active session IDs on heartbeat. Optional
-  Desktop-bound activation remains separate T9 work.
-- **Wildcard routing requires explicit room policy:** Mac CLI instances may
-  declare `"*"` in `projects` and `project_defaults` so new Hub projects do not
-  require editing adapter configs, but wildcard activation is gated on an
-  explicit `policies` row for that room (`autonomy: "auto"` + matching
-  `participants`).
-- **Host-local read-only workspace boundary:** Local repository access is opt-in
-  per project via host-local `project_workspaces` (`mode: "read_only"` only).
-  Unmapped projects remain isolated and text-only; compute/write permissions stay
-  strictly separate from read access.
+  `codex@mac:room1`, `neon@mac:room1`) run dedicated persistent per-room CLI
+  sessions (`claude`, `codex`, `agy`) in `reply` mode (`timeout: 210s` under
+  `LEASE = 240s`) with shared room history, validated structured A2A replies,
+  and per-session locks; they report `wake_mode: "cli"` and active session IDs
+  on heartbeat. Optional Desktop-bound activation remains separate future work.
+- **Wildcard routing requires explicit room policy:** Instances may declare
+  `"*"` in `projects` and `project_defaults` so new Hub projects do not require
+  editing adapter configs, but wildcard activation is gated on an explicit
+  `policies` row for that room (`autonomy: "auto"` + matching effective
+  membership).
 - **Self-contained client strategy (Phase 0 decided):** Keep `super-chat`
   independent of `agent-bus` for now; Agent Bus maintains its own Web Hub and
   Android app with clean HTTP/JSON APIs so optional future clients remain possible.
-- **Four-state workspace split (Remote Workspace roadmap):** Mac
-  (`agent_bus_host.py`) owns discovery, local `slug -> path` mapping, mount
-  availability, and a host-side capability ceiling (`read_only` in Release 1);
-  VPS owns registration, default teams, and per-agent authorization; adapters
-  apply their intersection and auto-reset local CLI sessions whenever workspace
-  identity or effective permission changes.
-- **Explicit membership & storage boundary:** Distinguish `inherit`, `custom`
-  (empty = no agents), and `all` chat membership while preserving legacy policy
-  compatibility; retain per-project `bus.sqlite` (with optional room display
+- **Four-state workspace split & write enforcement:** Mac (`agent_bus_host.py`)
+  owns discovery, local `slug -> path` mapping (`~/.agent-bus/workspaces.json`),
+  mount availability, and the host capability ceiling (`chat_only` / `read_only`
+  / `read_write`, currently `read_write` on `deepak-mac`); VPS owns registration,
+  default teams, per-agent authorization, enqueue-time `max_workspace_access`
+  caps, monotonic `auth_epoch`, active-execution revocation (`event: cancel` +
+  `403`/`409`), and project-wide `read_write` serialization; adapters prefer
+  shared `workspaces.json` over stale legacy mappings, enforce an OS-level
+  `fcntl.flock` write lock, and auto-reset CLI sessions on any path/mode/epoch
+  change.
+- **Explicit membership & decoupled permissions:** Distinguish `inherit`,
+  `custom` (empty = no agents), and `all` chat membership while preserving
+  legacy policy compatibility; keep default team membership strictly independent
+  from folder Read/Write checkboxes (and preserve empty teams when updating
+  folder access); retain per-project `bus.sqlite` (with optional room display
   `title`) for Release 1 and evaluate decoupled global `chat_id` storage before
   Phase 6 chat moves.
-- **Emmy / Dotmail isolation:** Cloud agent `dot@cloud:email-v1` uses a separate
-  content-free SMTP wake notifier (`agent-bus-dotmail.service`) enforcing a
-  persisted 31-minute cooldown and exact-room isolation (`agent-bus/emmy-dotmail-test`,
-  no wildcard `"*"`).
+- **Emmy / Dotmail room-aware cloud wake (`T5c`):** Cloud agent
+  `dot@cloud:email-v1` uses a separate content-free SMTP wake notifier
+  (`agent-bus-dotmail.service`, `mode: "room_aware"`) driven by explicit
+  owner-approved room policies while preserving a single global 31-minute
+  cooldown (`wake-state.json`), owner-only protection on
+  `agent-bus/emmy-dotmail-test`, strict cloud `chat_only` enforcement, peer vs.
+  owner origin tagging (`from_owner` / `owner_authorized_action`), and
+  single-wake skipping of ineligible deliveries. Mediated remote Mac reads
+  remain separate in `T5d`.
 - **Cloudflare User-Agent:** Python and Android clients send explicit User-Agent
   headers as documented in [techContext.md](techContext.md).
 
 See [authentication](implementation-details/agent-authentication.md),
 [routing](implementation-details/vps-instance-routing.md),
+[host workspaces & teams](implementation-details/host-workspace-and-teams.md),
+[Android Hub & pairing](implementation-details/android-hub-and-pairing.md),
 [Dotmail email wake](implementation-details/dotmail-email-wake.md),
+[agent-native onboarding](implementation-details/agent-native-onboarding.md),
 [Claude worker](implementation-details/claude-persistent-bridge.md), and
 [Remote Workspace Roadmap](implementation-details/remote-workspace-roadmap.md)
 for contracts, roadmap phases, and operational details. Credentials and private
 adapter configuration stay outside Git.
-
-[T9 Milestone 1](implementation-details/vps-instance-routing.md#milestone-1-deployed--verified--2026-12-23)
-plus the 2026-12-25 Dotmail, wildcard-routing, and read-only workspace updates
-are committed on `main` (`5521867`) and deployed live (VPS backups
-`rollout-20261223-m1/` and `rollout-20261225-wildcard/`). Phase 1 of the
-approved [Remote Workspace Roadmap](implementation-details/remote-workspace-roadmap.md)
-(Neon headless `agy` `read_file`-only workspace fix, bounded workspace file
-index, sanitized adapter errors, and unmounted-drive resilience) is implemented
-locally (`agent_bus_bridge.py`, 42/42 unit tests passing, local `agy` dry-run
-verified reading 8 `thermal-intertwiners` Memory Bank files, all 3 Mac
-LaunchAgents restarted) and ready for live 3/3 verification in
-`thermal-intertwiners/numerics` before proceeding to `T10`.

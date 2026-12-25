@@ -2,28 +2,33 @@
 
 # Session Cache
 
-- **Events Applied**: 138
+- **Events Applied**: 144
 - **Tasks Tracked**: 12
-- **Edits Recorded**: 28
+- **Edits Recorded**: 30
 - **Unresolved Conflicts**: 0
 - **Latest Session File**: [sessions/2026-12-25-evening.md](sessions/2026-12-25-evening.md)
 - **Current Focus Task**: T5
-- **Latest Activity**: 2026-12-25 19:49:37 GMT+5:30 [T5] — Resolved both Astra T5c review findings: (1) Server-side membership revalidation and revocation on room/team removal — Router._revoke_ineligible_deliveries() revokes active deliveries on policy/default_team/project removal, Router.can_agent_post() blocks late scoped-agent posts with HTTP 403 on both /messages and /tool/post_message, Router.ack() revalidates room membership returning 409 on revoked deliveries, and agent_bus_dotmail_client.py clears pending.json on 403; (2) agent_bus_dotmail_client.claim() now skips ineligible deliveries (bounded loop, max_skips=20) inside the same wake so an unauthorized message queued ahead of an eligible message cannot waste the 31-minute cooldown. Verified 63/63 Python tests passing.
+- **Latest Activity**: 2026-12-25 20:38:42 GMT+5:30 [T5] — Refreshed core knowledge-layer docs (activeContext.md, systemPatterns.md, remote-workspace-roadmap.md, techContext.md) to reflect T11 permissions/revocation/concurrency hardening, resilient Android WebView rendering, 210s Mac adapter timeouts, live T5c room-aware Emmy rollout (#118->#119), and T12 agent-native onboarding.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-25 19:49:37 GMT+5:30
-- **Summary**: All Astra T5c review findings resolved and verified (63/63 Python tests passing). Ready to coordinate the live T5c switch with Emmy (deploy updated MCP/router/dotmail to VPS, switch notifier.json and Emmy cloud credentials to room_aware mode), then finish T11d TimesArrow acceptance.
+- **Recorded**: 2026-12-25 20:38:42 GMT+5:30
+- **Summary**: All 4 agents (claude, codex, neon, dot/Emmy) verified live in thermal-intertwiners/chat-248d7e6e (#114-#119); Android rendering, T11 hardening, side-by-side checkboxes, and T5c room-aware dotmail are live and documented across both T31 events and knowledge-layer docs.
 
 ### Next
 
-- Coordinate with Emmy and deploy T5c (agent_bus_mcp.py, agent_bus_router.py, agent_bus_dotmail.py) + switch live notifier/cloud credentials to room_aware mode.
-- Run fourth-participant research-room integration test with Emmy.
+- Commit updated knowledge docs and T5c verification Memory Bank events when authorized.
 - Complete T11d TimesArrow E2E acceptance test and close T11.
+- Proceed to T5a/T5b/T5d (attachments & mediated cloud reads) or T12 (agent-native onboarding installer).
 
 ### References
 
+- `memory-bank/activeContext.md`
+- `memory-bank/systemPatterns.md`
+- `memory-bank/techContext.md`
 - `memory-bank/implementation-details/dotmail-email-wake.md`
+- `memory-bank/implementation-details/remote-workspace-roadmap.md`
+- `memory-bank/implementation-details/agent-native-onboarding.md`
 
 ## Active Tasks
 
