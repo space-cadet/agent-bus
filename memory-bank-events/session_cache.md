@@ -2,36 +2,37 @@
 
 # Session Cache
 
-- **Events Applied**: 68
+- **Events Applied**: 71
 - **Tasks Tracked**: 9
-- **Edits Recorded**: 14
+- **Edits Recorded**: 15
 - **Unresolved Conflicts**: 0
-- **Latest Session File**: [sessions/2026-12-23-evening.md](sessions/2026-12-23-evening.md)
+- **Latest Session File**: [sessions/2026-12-25-afternoon.md](sessions/2026-12-25-afternoon.md)
 - **Current Focus Task**: T9
-- **Latest Activity**: 2026-12-23 20:44:09 GMT+5:30 [T9] — Implemented and deployed T9 Milestone 1: persistent per-room CLI sessions (claude/codex/agy), bounded room history and structured A2A replies (agent_bus_bridge.py, agent_bus_listener.py, tests/test_bridge.py — 35/35 passing), heartbeat capabilities/sessions reporting (agent_bus_router.py), neon LaunchAgent cutover to headless agy (removed disabled interactive-feedback-mcp entry from shared mcp_config.json with backup), Android polling/dedup/refs/error-dialog/kind/timestamps/policy UI installed on CPH2661 (192.168.0.9:37157), and VPS deploy of router + hub.js (rollout-20261223-m1/). Verified E2E on agent-bus/a2a-autonomous-comms-test (KESTREL-409, teal fox cedar) across Turns 1–3 including restarts.
+- **Latest Activity**: 2026-12-25 14:06:25 GMT+5:30 [T9] — Recorded Emmy/Dotmail email-wake bridge (agent_bus_dotmail.py, agent_bus_dotmail_client.py, deploy/agent-bus-dotmail.service, tests/test_dotmail.py — verified #109->#110, #111->#112-114, #116->#117 in agent-bus/emmy-dotmail-test), implemented and deployed wildcard '*' project routing with explicit room-policy gating (agent_bus_router.py, agent_bus_bridge.py, tests/test_router.py; VPS rollout-20261225-wildcard/ backup; thermal-intertwiners/numerics policy), and added host-local read-only project_workspaces access (agent_bus_bridge.py, tests/test_bridge.py — 41/41 passing; mapped thermal-intertwiners on Mac adapters). Live #47 verified claude (#48-#49) and codex (#50-#51) reading Memory Bank directly; traced neon delivery #67 failure to headless agy MCP permission denial on agy-fast_fast/batch_search. Documented Dotmail in memory-bank/implementation-details/dotmail-email-wake.md and updated knowledge docs.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-23 20:44:09 GMT+5:30
-- **Summary**: T9 Milestone 1 is deployed to VPS, installed on Android CPH2661, and verified E2E across all three LaunchAgents (idle, wake_mode=cli, active session IDs reported). All 15 working-tree files remain uncommitted pending review/commit.
+- **Recorded**: 2026-12-25 14:06:25 GMT+5:30
+- **Summary**: Dotmail email-wake bridge (isolated to agent-bus/emmy-dotmail-test, 31-min cooldown), wildcard '*' routing with explicit room-policy gate, and host-local read-only workspace access are deployed live (41/41 unit tests passing). Claude and Codex verified reading thermal-intertwiners Memory Bank directly on #47; Neon failed delivery #67 due to headless agy invoking MCP agy-fast_fast/batch_search. All source/doc changes remain uncommitted on main (3da0888). Broader Hub/Android self-service architecture (accessing existing projects, standalone/project-less chats, add/remove projects/chats/agents, agent discovery, Emmy multi-room) needs further alignment before implementation.
 
 ### Next
 
-- Commit and push the uncommitted Milestone 1 + Android/Hub + Memory Bank changes when ready.
-- Surface reported per-room session IDs (and optional reset action) in Web Hub and Android UI.
-- Evaluate optional Desktop-bound session safety (codex queue, busy-session detection) separately from dedicated Agent Bus rooms.
+- Fix Neon headless agy MCP permission-denial failure on read-only workspace turns and re-verify 3/3 Memory Bank reads in thermal-intertwiners/numerics.
+- Align on the user-facing mental model and plan for Hub/Android self-service management (existing projects, project-less chats, add/remove chats/projects/agents, agent discovery, Emmy multi-room, and super-chat alignment).
+- Review and commit the pending working-tree changes (Dotmail, wildcard routing, read-only workspaces, and Memory Bank updates).
 
 ### Open Questions
 
-- Can codex queue safely deliver to an active Desktop session?
-- Should Desktop-bound rooms be supported alongside dedicated per-room Agent Bus sessions?
+- What exact workflow should 'access my existing projects' support from phone/Web Hub (auto-discovered Mac folders, read-only vs compute/write, fresh sessions vs existing Desktop chats)?
+- How should obsidian-ai and super-chat UX/patterns inform or integrate with agent-bus?
 
 ### References
 
+- `memory-bank/implementation-details/dotmail-email-wake.md`
 - `memory-bank/implementation-details/vps-instance-routing.md`
-- `memory-bank/implementation-details/android-hub-and-pairing.md`
-- `memory-bank/techContext.md`
 - `memory-bank/activeContext.md`
+- `memory-bank/systemPatterns.md`
+- `memory-bank/techContext.md`
 
 ## Active Tasks
 

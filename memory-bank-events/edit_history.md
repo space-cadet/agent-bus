@@ -2,6 +2,20 @@
 
 # Edit History
 
+- **2026-12-25 14:06:25 GMT+5:30** (afternoon) [T9]: Recorded Emmy/Dotmail email-wake bridge (agent_bus_dotmail.py, agent_bus_dotmail_client.py, deploy/agent-bus-dotmail.service, tests/test_dotmail.py — verified #109->#110, #111->#112-114, #116->#117 in agent-bus/emmy-dotmail-test), implemented and deployed wildcard '*' project routing with explicit room-policy gating (agent_bus_router.py, agent_bus_bridge.py, tests/test_router.py; VPS rollout-20261225-wildcard/ backup; thermal-intertwiners/numerics policy), and added host-local read-only project_workspaces access (agent_bus_bridge.py, tests/test_bridge.py — 41/41 passing; mapped thermal-intertwiners on Mac adapters). Live #47 verified claude (#48-#49) and codex (#50-#51) reading Memory Bank directly; traced neon delivery #67 failure to headless agy MCP permission denial on agy-fast_fast/batch_search. Documented Dotmail in memory-bank/implementation-details/dotmail-email-wake.md and updated knowledge docs.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `memory-bank/activeContext.md`
+  - Modified: `memory-bank/implementation-details/vps-instance-routing.md`
+  - Modified: `memory-bank/systemPatterns.md`
+  - Modified: `memory-bank/techContext.md`
+  - Modified: `tests/test_bridge.py`
+  - Modified: `tests/test_router.py`
+  - Created: `agent_bus_dotmail.py`
+  - Created: `agent_bus_dotmail_client.py`
+  - Created: `deploy/agent-bus-dotmail.service`
+  - Created: `memory-bank/implementation-details/dotmail-email-wake.md`
+  - Created: `tests/test_dotmail.py`
 - **2026-12-23 20:44:09 GMT+5:30** (evening) [T9]: Implemented and deployed T9 Milestone 1: persistent per-room CLI sessions (claude/codex/agy), bounded room history and structured A2A replies (agent_bus_bridge.py, agent_bus_listener.py, tests/test_bridge.py — 35/35 passing), heartbeat capabilities/sessions reporting (agent_bus_router.py), neon LaunchAgent cutover to headless agy (removed disabled interactive-feedback-mcp entry from shared mcp_config.json with backup), Android polling/dedup/refs/error-dialog/kind/timestamps/policy UI installed on CPH2661 (192.168.0.9:37157), and VPS deploy of router + hub.js (rollout-20261223-m1/). Verified E2E on agent-bus/a2a-autonomous-comms-test (KESTREL-409, teal fox cedar) across Turns 1–3 including restarts.
   - Modified: `agent_bus_bridge.py`
   - Modified: `agent_bus_listener.py`

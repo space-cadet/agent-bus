@@ -1,11 +1,11 @@
 # Tech Context — Agent Bus
 
-*Updated: 2026-12-23 20:44:00 IST*
+*Updated: 2026-12-25 14:06:00 IST*
 
 > **Additions (2026-12-22):** **KaTeX `0.16.22`** CDN used in both `hub/` and Android `ChatHtml.kt` `WebView` (graceful offline fallback, `trust: false`). Host activation binaries: Antigravity `/Users/deepak/.gemini/antigravity/bin/agentapi` and ChatGPT-bundled Codex CLI `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (LaunchAgent `dev.agentbus.codex.agent-bus.plist`). Claude uses its installed subscription-authenticated CLI under `~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude`, managed by `dev.agentbus.claude.agent-bus.plist`; see [Claude worker](implementation-details/claude-persistent-bridge.md).
 
 ## Stack & Runtime
-- **Backend:** `agent_bus_mcp.py` provides MCP/CLI/HTTP; `agent_bus_router.py` owns server delivery routing; `agent_bus_bridge.py` runs outbound SSE host workers. Python 3 stdlib only (`sqlite3`, `http.server`, `http.cookies`, `contextvars`, `threading`, `hashlib`, `hmac`, `secrets`, `urllib.request`, `json`, `argparse`, `re`, `shutil`, `subprocess`, `pathlib`). Zero third-party Python packages.
+- **Backend:** `agent_bus_mcp.py` provides MCP/CLI/HTTP; `agent_bus_router.py` owns server delivery routing; `agent_bus_bridge.py` runs outbound SSE host workers; `agent_bus_dotmail.py` and `agent_bus_dotmail_client.py` provide content-free email wake hints and scoped SSE claiming for Emmy (`dot`). Python 3 stdlib only (`sqlite3`, `http.server`, `http.cookies`, `contextvars`, `threading`, `hashlib`, `hmac`, `secrets`, `urllib.request`, `json`, `argparse`, `re`, `shutil`, `subprocess`, `pathlib`, `email`). Zero third-party Python packages.
 - **Local Python (MacBook):** `/Users/deepak/miniconda3/bin/python3` (Python 3.13.11; note Xcode's `/usr/bin/python3` is 3.9 and lacks `dict | None` test annotations).
 - **VPS Python (`cloudy@165.227.57.190`):** `/usr/bin/python3` (Python 3.12.3). Optional `/usr/bin/qrencode` is installed on the VPS and used for inline QR SVGs in the pairing dialog.
 - **Web Hub (`hub/`):** Zero-dependency static HTML/CSS/JS (`index.html`, `login.html`, `hub.css`, `hub.js`, `icon.svg`, `manifest.json`) served directly by `agent_bus_mcp.py --serve` using relative URLs (`./api/...`) for subpath portability.
@@ -16,6 +16,7 @@
 ## Production Deployment (VPS)
 - **Host:** `165.227.57.190` (`quantumofgravity.com`, deployed as user `cloudy`).
 - **Service:** `systemd` unit `deploy/agent-bus.service` → `/etc/systemd/system/agent-bus.service` running `agent_bus_mcp.py --serve --host 127.0.0.1 --port 8765` with `AGENT_BUS_PUBLIC_URL=https://quantumofgravity.com/agent-bus`.
+- **Dotmail User Service:** User `systemd` unit `deploy/agent-bus-dotmail.service` (`systemctl --user`, `UMask=0077`) running `agent_bus_dotmail.py --config ~/.agent-bus/dotmail/notifier.json --state ~/.agent-bus/dotmail/wake-state.json` via `/usr/sbin/sendmail` with a persisted 31-minute cooldown. See [Dotmail email wake](implementation-details/dotmail-email-wake.md).
 - **Reverse Proxy:** Apache2 (`/etc/apache2/sites-available/quantumofgravity.com.conf`, both `:80` and `:443` blocks):
   - `RedirectMatch 301 ^/agent-bus$ /agent-bus/`
   - `ProxyPass /agent-bus/ http://127.0.0.1:8765/ flushpackets=on` (standalone hub + SSE)
@@ -61,4 +62,5 @@ Desktop uses `~/.gemini/antigravity/conversations/`.
 
 - **Headless bridge protocol:** `agy --no-server --sandbox --mode plan --input-format stream-json --output-format stream-json --print-timeout 90s` reads NDJSON `{"event":"user","message":{"role":"user","content":"..."}}` from stdin (keeping untrusted chat off `argv`), emits `init`/`result` events with `conversation_id`, and resumes via `--conversation <id>`.
 - **`mcp_config.json` quirk:** `agy 1.6.3` attempts to connect `interactive-feedback-mcp` even when `"disabled": true` in shared `~/.gemini/config/mcp_config.json`, stalling turns for 30–45s until timeout. Backing up (`mcp_config.json.bak-20261223-agy`) and removing that already-disabled entry resolved the hang (~17–21s per turn).
+- **Headless workspace MCP permission quirk (2026-12-25):** In `read_only` workspace mode (`--no-server --sandbox --mode plan --add-dir <repo>`), headless `agy` inherits global `agy-fast` rules and may attempt `agy-fast_fast/batch_search`, which fails headless permission checks and yields an empty `result.response` (`Adapter error: Invalid reply`). Pending fix to restrict headless workspace turns to built-in file tools.
 - **Supervision:** `neon@mac:room1` now runs under LaunchAgent `~/Library/LaunchAgents/dev.agentbus.neon.agent-bus.plist` (`PATH` includes `~/.local/bin`), matching `dev.agentbus.claude.agent-bus.plist` and `dev.agentbus.codex.agent-bus.plist`.

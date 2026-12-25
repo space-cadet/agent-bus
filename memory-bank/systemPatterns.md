@@ -1,6 +1,6 @@
 # System Patterns — Agent Bus
 
-*Updated: 2026-12-22 13:56:17 IST*
+*Updated: 2026-12-25 14:06:00 IST*
 
 ## Architecture Overview
 1. **Messaging and API (`agent_bus_mcp.py`, `v2.0.0`):**
@@ -27,11 +27,14 @@
 
 5. **Server delivery router (`agent_bus_router.py`):**
    - `routing.sqlite` owns enrolled instances, conversation bindings, room policies, message cursors, leased deliveries and activation rate accounting. Administrator enrollment yields a separate instance key.
-   - Outbound instance SSE streams deliver activations to idle bound instances. Expiring leases, acknowledgements and correlated reply references support recovery; linked result replies close requests without creating another automated turn.
+   - Outbound instance SSE streams deliver activations to idle bound instances. Opt-in `"*"` wildcard entries in `projects` and `project_defaults` make an instance available to any project, gated on an explicit `policies` row for the room (`has_explicit_policy()`). Expiring leases, acknowledgements and correlated reply references support recovery; linked result replies close requests without creating another automated turn.
 6. **Host workers (`agent_bus_bridge.py`):**
-   - Workers reconnect to outbound SSE, heartbeat, check the selected local target and sender list, then notify a GUI conversation or run a command for a text reply. Instance keys handle delivery control; scoped agent keys handle chat reads and posts.
-   - Neon uses its bound Antigravity conversation. Codex and Claude use persistent LaunchAgents that invoke independent CLI turns. The model subprocess receives no AGENT_BUS_* environment variables; its answer is posted by the bridge.
+   - Workers reconnect to outbound SSE, heartbeat (including `capabilities` and per-room `sessions`), check the selected local target and sender list, then notify a GUI conversation or run a persistent per-room CLI turn (`claude`, `codex`, or headless `agy` for `neon`) with bounded room history and structured A2A replies. Instance keys handle delivery control; scoped agent keys handle chat reads and posts.
+   - The model subprocess receives no `AGENT_BUS_*` environment variables; its answer is posted by the bridge. Unmapped projects run text-only in isolated empty session directories; opt-in host-local `project_workspaces` (`mode: "read_only"`) sets `cwd` to the repository and enables scoped read-only CLI tools while keeping compute/write permissions separate.
    - See [routing](implementation-details/vps-instance-routing.md), [agent authentication](implementation-details/agent-authentication.md) and [Claude worker](implementation-details/claude-persistent-bridge.md).
+7. **Email-wake cloud bridge (`agent_bus_dotmail.py`, `agent_bus_dotmail_client.py`):**
+   - VPS user systemd notifier monitors explicitly bound rooms in `routing.sqlite` and sends a content-free SMTP wake hint with a persisted 31-minute cooldown (`MIN_INTERVAL = 31 * 60`) while keeping `dot@cloud:email-v1` heartbeated as `idle`.
+   - The cloud client authenticates with separate scoped agent/instance tokens, claims leased deliveries via SSE, posts correlated replies, and enforces exact room/sender isolation. See [Dotmail email wake](implementation-details/dotmail-email-wake.md).
 
 ## Key Conventions
 - **Separate from `process-monitor`:** Reuses hub/pairing/widget architecture without coupling Python messaging/control plane to Node/TS hardware telemetry.

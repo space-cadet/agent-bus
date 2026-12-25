@@ -35,6 +35,10 @@ def name(value):
     return value
 
 
+def project_name(value):
+    return "*" if value == "*" else name(value)
+
+
 def digest(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
@@ -110,7 +114,7 @@ class Router:
                 info["projects"] = data["projects"]
                 require(isinstance(info["projects"], list) and info["projects"])
                 for p in info["projects"]:
-                    name(p)
+                    project_name(p)
                 caps = data.get("capabilities", {})
                 require(isinstance(caps, dict))
                 info["capabilities"] = {
@@ -162,10 +166,12 @@ class Router:
                     and defaults.keys() <= set(info["projects"])
                 )
                 info["project_defaults"] = {
-                    p: name(target) for p, target in defaults.items()
+                    project_name(p): name(target) for p, target in defaults.items()
                 }
             for chat in data.get("conversations", []):
-                require(chat["project"] in info["projects"])
+                require(
+                    chat["project"] in info["projects"] or "*" in info["projects"]
+                )
                 c.execute(
                     "INSERT OR REPLACE INTO bindings VALUES(?,?,?,?,?)",
                     (
@@ -202,6 +208,23 @@ class Router:
         ).fetchone()
         return json.loads(row[0]) if row else dict(DEFAULT)
 
+    @staticmethod
+    def has_explicit_policy(c, project, room):
+        return bool(
+            c.execute(
+                "SELECT 1 FROM policies WHERE project=? AND room=?", (project, room)
+            ).fetchone()
+        )
+
+    def all_projects(self):
+        if not self.base.is_dir():
+            return []
+        return sorted(
+            p.name
+            for p in self.base.iterdir()
+            if p.is_dir() and (p / "bus.sqlite").is_file()
+        )
+
     def room(self, project, room, patch=None):
         name(project)
         name(room)
@@ -233,7 +256,9 @@ class Router:
                 "SELECT last FROM offsets WHERE project=?", (project,)
             ).fetchone()
             last = offset[0] if offset else 0
-            agents = {i["agent"] for i in self.roster(c) if project in i["projects"]}
+            roster = list(self.roster(c))
+            explicit_agents = {i["agent"] for i in roster if project in i["projects"]}
+            wildcard_agents = {i["agent"] for i in roster if "*" in i["projects"]}
             c.execute(
                 """UPDATE deliveries SET state='queued_offline', owner=NULL, lease=NULL, expires=NULL, updated=?
                          WHERE project=? AND expires<=? AND state IN ('sent','delivered','processing')""",
@@ -275,7 +300,12 @@ class Router:
                 targets = {v.strip() for v in msg["recipient"].split(",")} | set(
                     self.mentions(msg["body"])
                 )
-                members = set(policy["participants"]) or agents
+                explicit_policy = self.has_explicit_policy(c, project, room)
+                members = set(policy["participants"]) or (
+                    explicit_agents | wildcard_agents
+                    if explicit_policy
+                    else explicit_agents
+                )
                 if (
                     "all" in targets
                     and sender == "deepak"
@@ -313,7 +343,8 @@ class Router:
             return
         if info["capabilities"]["wake_mode"] == "none":
             return
-        for project in info["projects"]:
+        wildcard = "*" in info["projects"]
+        for project in self.all_projects() if wildcard else info["projects"]:
             self.sync(project)
         with self.db() as c:
             now = time.time()
@@ -330,9 +361,12 @@ class Router:
                 return
             for r in rows:
                 project, room = r["project"], r["room"]
-                if project not in info["projects"] or (project, room) in busy:
+                explicit = project in info["projects"]
+                if (not explicit and not wildcard) or (project, room) in busy:
                     continue
                 policy = self.policy(c, project, room)
+                if not explicit and not self.has_explicit_policy(c, project, room):
+                    continue
                 if policy["autonomy"] != "auto" or (
                     policy["participants"] and r["agent"] not in policy["participants"]
                 ):
@@ -351,6 +385,7 @@ class Router:
                     target[0]
                     if target
                     else info.get("project_defaults", {}).get(project)
+                    or info.get("project_defaults", {}).get("*")
                 )
                 if not target_id:
                     continue

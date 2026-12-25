@@ -1,0 +1,14 @@
+[Unit]
+Description=Agent Bus on-demand Dotmail wake notifier
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/agent-bus
+ExecStart=/usr/bin/python3 %h/agent-bus/agent_bus_dotmail.py --config %h/.agent-bus/dotmail/notifier.json --state %h/.agent-bus/dotmail/wake-state.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

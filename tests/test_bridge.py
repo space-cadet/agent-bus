@@ -118,6 +118,80 @@ class BridgeHelpersTests(unittest.TestCase):
         self.assertEqual(bridge.extract_codex_json(stream), ("final", "thr-123"))
         self.assertEqual(bridge.extract_codex_json("plain text"), ("plain text", None))
 
+    def test_workspace_mapping_prompt_and_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            cfg = {
+                "project_workspaces": {
+                    "thermal-intertwiners": {"path": str(repo), "mode": "read_only"},
+                    "shorthand": str(repo),
+                }
+            }
+            self.assertIsNone(bridge.resolve_workspace(cfg, "agent-bus"))
+            self.assertEqual(
+                bridge.resolve_workspace(cfg, "thermal-intertwiners"),
+                {"path": str(repo), "mode": "read_only"},
+            )
+            self.assertEqual(
+                bridge.resolve_workspace(cfg, "shorthand"),
+                {"path": str(repo), "mode": "read_only"},
+            )
+            with self.assertRaises(ValueError):
+                bridge.resolve_workspace(
+                    {"project_workspaces": {"p": {"path": str(repo), "mode": "write"}}},
+                    "p",
+                )
+            with self.assertRaises(ValueError):
+                bridge.resolve_workspace(
+                    {"project_workspaces": {"p": str(repo / "missing")}},
+                    "p",
+                )
+
+            msg = make_msg(1, "deepak", "claude", "check status")
+            ws = bridge.resolve_workspace(cfg, "thermal-intertwiners")
+            no_ws_prompt = bridge.build_prompt(
+                "claude", "i", "agent-bus", "r", msg, [msg], {"senders": ["deepak"]}
+            )
+            self.assertIn("Never use tools", no_ws_prompt)
+            ws_prompt = bridge.build_prompt(
+                "claude",
+                "i",
+                "thermal-intertwiners",
+                "numerics",
+                msg,
+                [msg],
+                {"senders": ["deepak"]},
+                workspace=ws,
+            )
+            self.assertIn(f"Authorized read-only research workspace: {repo}", ws_prompt)
+            self.assertIn("Do not modify files", ws_prompt)
+
+            claude_cfg = {
+                "session_driver": "claude",
+                "command": ["claude", "-p", "--restricted", "--tools", "", "--no-session-persistence"],
+            }
+            plain_cmd, _, _ = bridge.resolve_session_command(claude_cfg, None)
+            self.assertIn("", plain_cmd)
+            self.assertNotIn("--add-dir", plain_cmd)
+            ws_cmd, _, _ = bridge.resolve_session_command(claude_cfg, None, workspace=ws)
+            self.assertIn("Read,Glob,Grep", ws_cmd)
+            self.assertNotIn("", ws_cmd)
+            self.assertEqual(ws_cmd[ws_cmd.index("--add-dir") + 1], str(repo))
+
+            codex_cfg = {
+                "session_driver": "codex",
+                "command": ["codex", "exec", "--ephemeral", "--sandbox", "read-only", "-"],
+            }
+            codex_cmd, _, _ = bridge.resolve_session_command(codex_cfg, None, workspace=ws)
+            self.assertEqual(codex_cmd[codex_cmd.index("-C") + 1], str(repo))
+
+            agy_cfg = {
+                "session_driver": "agy",
+                "command": ["agy", "--no-server", "--sandbox", "--mode", "plan"],
+            }
+            agy_cmd, _, _ = bridge.resolve_session_command(agy_cfg, None, workspace=ws)
+            self.assertEqual(agy_cmd[agy_cmd.index("--add-dir") + 1], str(repo))
+
     def test_resolve_session_command(self):
         claude_cfg = {
             "session_driver": "claude",

@@ -171,3 +171,49 @@ three Mac LaunchAgents:
 - **Remaining open scope:** Surface reported per-room `sessions` IDs (and
   optional reset control) in Web Hub/Android; optional Desktop-bound session
   safety (`codex queue`, busy-session detection).
+
+### Wildcard routing, read-only workspaces & Dotmail — 2026-12-25
+
+- **Emmy / Dotmail email-wake worker:** Deployed VPS user systemd service
+  `agent-bus-dotmail.service` (`dot@cloud:email-v1`, `wake_mode: "email"`) scoped
+  exclusively to `agent-bus/emmy-dotmail-test` with a persisted 31-minute
+  cooldown; added `dot` to the three Mac adapters' `senders` allowlists
+  (`.pre-emmy-chat` backups). See [Dotmail Email-Wake Bridge](dotmail-email-wake.md).
+- **Wildcard `"*"` routing with explicit room-policy gate (`agent_bus_router.py`, `agent_bus_bridge.py`):**
+  - `Router.register()` accepts `"*"` in `projects` and `project_defaults` via
+    `project_name()`.
+  - `sync()` and `claim()` make wildcard instances available to any project
+    discovered by `all_projects()`, **only** when the room has an explicit row
+    in `policies` (`has_explicit_policy()`, `autonomy == "auto"`, and empty
+    `participants` or agent listed). Explicit projects (e.g., `agent-bus`) retain
+    existing behavior without retroactive policy rows.
+  - `agent_bus_bridge.py` falls back to `project_defaults["*"]` when no explicit
+    room binding or per-project default exists.
+  - Deployed to VPS (`rollout-20261225-wildcard/` backup of `agent_bus_router.py`
+    and `routing.sqlite`); added `"*"` to `claude@mac:room1`, `codex@mac:room1`,
+    and `neon@mac:room1` (Mac `.pre-wildcard` backups), leaving `dot@cloud:email-v1`
+    pinned to `["agent-bus"]`. Added explicit room policy for
+    `thermal-intertwiners/numerics` (`participants: ["claude", "codex", "neon"]`).
+- **Host-local read-only workspace access (`agent_bus_bridge.py`):**
+  - Added `resolve_workspace(cfg, project)` reading host-local `project_workspaces`
+    (`mode: "read_only"` only; compute/write permissions kept separate).
+  - Unmapped projects preserve the isolated empty `_session_dir()` and text-only
+    `"Never use tools"` prompt.
+  - Mapped `read_only` projects run with `cwd` set to the repository root, grant
+    read-only inspection in `build_prompt()`, and pass scoped CLI flags:
+    - `claude`: `--tools "Read,Glob,Grep"` + `--add-dir <repo>` (retaining `--restricted --safe-mode --strict-mcp-config`).
+    - `codex`: `-C <repo>` on initial turn (retaining `--sandbox read-only`).
+    - `agy` (`neon`): `--add-dir <repo>` (retaining `--sandbox --mode plan`).
+  - Configured `thermal-intertwiners` → `/Volumes/Data/owncloud/root/research/articles/thermal-intertwiners`
+    (`read_only`) across all three Mac adapters (`.pre-workspace` backups) and cleared
+    only stale `thermal-intertwiners/numerics` bridge sessions so CLI sessions start
+    in the repo `cwd`.
+- **Verification (41/41 unit tests + live `thermal-intertwiners/numerics` `#47`):**
+  - `claude` (`#48`, `#49`) and `codex` (`#50`, `#51`) read the
+    `thermal-intertwiners` Memory Bank directly and replied cleanly.
+  - **Open bug on `neon` (`delivery #67`, `"Local adapter failed"`):** headless
+    `agy --no-server --sandbox --mode plan` followed global `agy-fast` rules,
+    attempted MCP `agy-fast_fast/batch_search`, hit a headless permission denial,
+    and exited with an empty `result.response` (`Adapter error: Invalid reply`).
+    Needs an `agy`-side fix (built-in file tools only / no MCP calls) plus
+    sanitized error surfacing in `agent_bus_bridge.py`.

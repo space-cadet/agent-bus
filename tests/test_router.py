@@ -383,3 +383,142 @@ class TestRouting(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+
+    def test_wildcard_requires_explicit_policy_and_routes_via_default(self):
+        wild_reg = {
+            "instance_id": "claude-wild",
+            "agent": "claude",
+            "location": "mac",
+            "host": "mac1",
+            "projects": ["demo", "*"],
+            "conversations": [],
+            "project_defaults": {"demo": "demo-default", "*": "wild-default"},
+            "capabilities": {"wake_mode": "cli"},
+            "autonomy": "auto",
+        }
+        wild_key = self.req("instances/register", wild_reg)["credential"]
+        self.req("instances/claude-wild/heartbeat", {"state": "idle"}, wild_key)
+
+        def post_research(room, to="all", body="hello"):
+            return self.req(
+                "projects/research/messages",
+                {
+                    "thread_id": room,
+                    "subject": "test",
+                    "agent": "deepak",
+                    "to": to,
+                    "body": body,
+                },
+            )["id"]
+
+        # No explicit policy row on research/no-policy: wildcard must not wake.
+        post_research("no-policy", to="claude")
+        self.assertIsNone(self.router.claim("claude-wild"))
+        board = self.req("projects/research/board")
+        no_pol_msg = next(
+            m for m in board["messages"] if m["thread_id"] == "no-policy"
+        )
+        self.assertEqual(no_pol_msg["deliveries"], [])
+
+        # Explicit policy with empty participants allows wildcard agents.
+        self.req(
+            "projects/research/threads/numerics/policy",
+            {"autonomy": "auto", "participants": [], "human_broadcast": True},
+            method="PATCH",
+        )
+        mid = post_research("numerics", to="all")
+        evt = self.router.claim("claude-wild")
+        self.assertIsNotNone(evt)
+        self.assertEqual(evt["project"], "research")
+        self.assertEqual(evt["thread_id"], "numerics")
+        self.assertEqual(evt["message_id"], mid)
+        self.assertEqual(evt["target_conv_id"], "wild-default")
+
+        # Explicit policy excluding claude blocks activation.
+        self.req(
+            "projects/research/threads/other/policy",
+            {"autonomy": "auto", "participants": ["codex"]},
+            method="PATCH",
+        )
+        post_research("other", to="claude")
+        self.router.ack(
+            evt["delivery_id"],
+            wild_key,
+            {"lease_id": evt["lease_id"], "state": "failed"},
+        )
+        self.assertIsNone(self.router.claim("claude-wild"))
+
+        # Explicit policy with manual autonomy blocks activation.
+        self.req(
+            "projects/research/threads/manual/policy",
+            {"autonomy": "manual", "participants": ["claude"]},
+            method="PATCH",
+        )
+        post_research("manual", to="claude")
+        self.assertIsNone(self.router.claim("claude-wild"))
+
+        # Explicit project (demo) still works without a policy row.
+        demo_mid = self.post(thread_id="unconfigured", to="claude")
+        demo_evt = self.router.claim("claude-wild")
+        self.assertIsNotNone(demo_evt)
+        self.assertEqual(demo_evt["project"], "demo")
+        self.assertEqual(demo_evt["message_id"], demo_mid)
+        self.assertEqual(demo_evt["target_conv_id"], "demo-default")
+
+    def test_bridge_handles_wildcard_project_default(self):
+        self.req(
+            "projects/research/threads/numerics/policy",
+            {"autonomy": "auto", "participants": ["codex"]},
+            method="PATCH",
+        )
+        self.req(
+            "projects/research/messages",
+            {
+                "thread_id": "numerics",
+                "subject": "test",
+                "agent": "deepak",
+                "to": "codex",
+                "body": "hello research",
+            },
+        )
+        reg = dict(
+            self.reg,
+            instance_id="codex-wild",
+            agent="codex",
+            projects=["demo", "*"],
+            conversations=[],
+            project_defaults={"demo": "demo-fb", "*": "wild-fb"},
+        )
+        cfg = self.base / "codex-wild.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "registration": reg,
+                    "mode": "reply",
+                    "senders": ["deepak"],
+                    "command": [sys.executable, "-c", "print('wild pong')"],
+                }
+            )
+        )
+        p = subprocess.run(
+            [
+                sys.executable,
+                str(Path(bus.__file__).with_name("agent_bus_bridge.py")),
+                str(cfg),
+                "--once",
+            ],
+            env=dict(
+                os.environ,
+                AGENT_BUS_BASE_DIR=str(self.base / "client"),
+                AGENT_BUS_URL=self.url[:-5],
+                AGENT_BUS_TOKEN="test",
+            ),
+            check=False,
+            timeout=12,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        board = self.req("projects/research/board")
+        self.assertEqual(board["messages"][0]["body"], "wild pong")
+        self.assertEqual(board["messages"][1]["deliveries"][0]["state"], "replied")
