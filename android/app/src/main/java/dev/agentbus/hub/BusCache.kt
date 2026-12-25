@@ -213,6 +213,18 @@ object BusCache {
                 }
             }
         }
+        val effAuthObj = o.optJSONObject("effective_workspace_auth")
+        val effAuth = buildMap {
+            if (effAuthObj != null) {
+                val keys = effAuthObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, effAuthObj.optString(k, "chat_only"))
+                }
+            } else {
+                putAll(auth)
+            }
+        }
         return ProjectSummary(
             slug = slug,
             unread = o.optInt("unread"),
@@ -233,6 +245,7 @@ object BusCache {
             maxMode = o.optString("max_mode", "read_only"),
             defaultTeam = team,
             workspaceAuth = auth,
+            effectiveWorkspaceAuth = effAuth,
         )
     }
 
@@ -338,6 +351,7 @@ object BusCache {
                                         instanceId = d.optString("instance_id"),
                                         state = d.optString("state", "sent"),
                                         error = d.optString("error"),
+                                        workspaceAccess = d.optString("workspace_access"),
                                     )
                                 )
                             }

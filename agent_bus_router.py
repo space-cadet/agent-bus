@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import closing, contextmanager
 
@@ -22,10 +23,17 @@ MEMBERSHIP_MODES = ("inherit", "custom", "all")
 PROJECT_KINDS = ("workspace", "discussion")
 WORKSPACE_MODES = ("chat_only", "read_only", "read_write")
 WORKSPACE_RANK = {"chat_only": 0, "read_only": 1, "read_write": 2}
+WORKSPACE_BY_RANK = {0: "chat_only", 1: "read_only", 2: "read_write"}
 POLICY_KEYS = set(DEFAULT.keys()) | {"title", "membership"}
 TTL = 90
 HOST_TTL = 180
 LEASE = 240
+
+
+def _min_workspace_mode(a, b):
+    ra = WORKSPACE_RANK.get(a, 0)
+    rb = WORKSPACE_RANK.get(b, 0)
+    return WORKSPACE_BY_RANK[min(ra, rb)]
 
 
 def clean_title(value):
@@ -66,6 +74,7 @@ def digest(key):
 class Router:
     def __init__(self, base, projects, mentions):
         self.base, self.mentions = base, mentions
+        self._db_lock = threading.RLock()
         base.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.base / "routing.sqlite", timeout=10)) as init_c:
             init_c.execute("PRAGMA busy_timeout=10000")
@@ -84,7 +93,10 @@ class Router:
                 id INTEGER PRIMARY KEY, project TEXT, room TEXT, mid INTEGER,
                 sender TEXT, agent TEXT, kind TEXT, parent INTEGER, hops INTEGER,
                 state TEXT, owner TEXT, lease TEXT, expires REAL, updated REAL,
-                error TEXT, reply INTEGER, UNIQUE(project,mid,agent));
+                error TEXT, reply INTEGER, max_workspace_access TEXT,
+                workspace_access TEXT, revoked INTEGER NOT NULL DEFAULT 0,
+                cancel_notified INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(project,mid,agent));
             CREATE TABLE IF NOT EXISTS attempts(project TEXT, room TEXT, started REAL);
             CREATE INDEX IF NOT EXISTS rate ON attempts(project,room,started);
             CREATE INDEX IF NOT EXISTS queue ON deliveries(agent,state,id);
@@ -98,11 +110,31 @@ class Router:
             CREATE TABLE IF NOT EXISTS projects(
                 slug TEXT PRIMARY KEY, title TEXT, host TEXT, kind TEXT,
                 archived INTEGER, team TEXT, auth TEXT,
-                created REAL, updated REAL, removed INTEGER NOT NULL DEFAULT 0);
+                created REAL, updated REAL, removed INTEGER NOT NULL DEFAULT 0,
+                auth_epoch INTEGER NOT NULL DEFAULT 1);
             """)
-            cols = {r[1] for r in c.execute("PRAGMA table_info(projects)")}
-            if "removed" not in cols:
+            proj_cols = {r[1] for r in c.execute("PRAGMA table_info(projects)")}
+            if "removed" not in proj_cols:
                 c.execute("ALTER TABLE projects ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")
+            if "auth_epoch" not in proj_cols:
+                c.execute("ALTER TABLE projects ADD COLUMN auth_epoch INTEGER NOT NULL DEFAULT 1")
+            deliv_cols = {r[1] for r in c.execute("PRAGMA table_info(deliveries)")}
+            if "max_workspace_access" not in deliv_cols:
+                c.execute("ALTER TABLE deliveries ADD COLUMN max_workspace_access TEXT")
+                # Pre-migration queued rows on registered projects must not silently acquire
+                # elevated permissions later; cap them conservatively at chat_only.
+                c.execute(
+                    """UPDATE deliveries SET max_workspace_access='chat_only'
+                       WHERE max_workspace_access IS NULL
+                         AND state='queued_offline'
+                         AND project IN (SELECT slug FROM projects)"""
+                )
+            if "workspace_access" not in deliv_cols:
+                c.execute("ALTER TABLE deliveries ADD COLUMN workspace_access TEXT")
+            if "revoked" not in deliv_cols:
+                c.execute("ALTER TABLE deliveries ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0")
+            if "cancel_notified" not in deliv_cols:
+                c.execute("ALTER TABLE deliveries ADD COLUMN cancel_notified INTEGER NOT NULL DEFAULT 0")
             # Establish the first installation boundary without waking historical chats.
             for project in projects:
                 if not c.execute(
@@ -116,12 +148,13 @@ class Router:
 
     @contextmanager
     def db(self, write=True):
-        with closing(sqlite3.connect(self.base / "routing.sqlite", timeout=10)) as c, c:
-            c.row_factory = sqlite3.Row
-            c.execute("PRAGMA busy_timeout=10000")
-            if write:
-                c.execute("BEGIN IMMEDIATE")
-            yield c
+        with self._db_lock:
+            with closing(sqlite3.connect(self.base / "routing.sqlite", timeout=10)) as c, c:
+                c.row_factory = sqlite3.Row
+                c.execute("PRAGMA busy_timeout=10000")
+                if write:
+                    c.execute("BEGIN IMMEDIATE")
+                yield c
 
     @contextmanager
     def messages(self, project):
@@ -200,7 +233,73 @@ class Router:
                 "INSERT INTO host_catalog VALUES(?,?,?,?,?,?,?,?)",
                 normalized,
             )
+            # Enforce lowered host ceilings or newly unavailable workspaces immediately
+            # against both active in-flight deliveries and already-queued deliveries.
+            new_by_slug = {entry[1]: (entry[5], entry[6]) for entry in normalized}
+            for prow in c.execute(
+                "SELECT slug, auth, auth_epoch FROM projects WHERE host=? AND kind='workspace' AND removed=0",
+                (host_id,),
+            ).fetchall():
+                slug = prow["slug"]
+                auth = json.loads(prow["auth"])
+                avail, cat_mode = new_by_slug.get(slug, (0, max_mode))
+                eff_modes = {
+                    a: (_min_workspace_mode(m, cat_mode) if avail else "chat_only")
+                    for a, m in auth.items()
+                }
+                revoked_ids = self._enforce_downgrades(
+                    c, slug, eff_modes, now, reason="Workspace access revoked by host ceiling"
+                )
+                if revoked_ids:
+                    c.execute(
+                        "UPDATE projects SET auth_epoch=auth_epoch+1, updated=? WHERE slug=?",
+                        (now, slug),
+                    )
         return {"ok": True, "host_id": host_id, "count": len(normalized)}
+
+    @staticmethod
+    def _enforce_downgrades(c, project, new_effective_modes, now, reason="Workspace access revoked"):
+        """Revoke active in-flight deliveries and clamp queued deliveries that exceed new_effective_modes."""
+        revoked_ids = []
+        active_rows = c.execute(
+            """SELECT id, agent, workspace_access FROM deliveries
+               WHERE project=? AND state IN ('sent','delivered','processing')
+                 AND revoked=0 AND (expires IS NULL OR expires>?)""",
+            (project, now),
+        ).fetchall()
+        for r in active_rows:
+            granted = r["workspace_access"] or "chat_only"
+            allowed = new_effective_modes.get(r["agent"], "chat_only")
+            if WORKSPACE_RANK.get(granted, 0) > WORKSPACE_RANK.get(allowed, 0):
+                c.execute(
+                    """UPDATE deliveries
+                       SET revoked=1, cancel_notified=0, state='failed',
+                           error=?, lease=NULL, expires=0, updated=?
+                       WHERE id=?""",
+                    (reason, now, r["id"]),
+                )
+                revoked_ids.append(r["id"])
+        queued_rows = c.execute(
+            """SELECT id, agent, max_workspace_access FROM deliveries
+               WHERE project=? AND state='queued_offline' AND revoked=0""",
+            (project,),
+        ).fetchall()
+        for r in queued_rows:
+            cur_cap = r["max_workspace_access"]
+            allowed = new_effective_modes.get(r["agent"], "chat_only")
+            if cur_cap in WORKSPACE_RANK:
+                new_cap = _min_workspace_mode(cur_cap, allowed)
+                if new_cap != cur_cap:
+                    c.execute(
+                        "UPDATE deliveries SET max_workspace_access=?, updated=? WHERE id=?",
+                        (new_cap, now, r["id"]),
+                    )
+            elif cur_cap is None or cur_cap == "legacy":
+                c.execute(
+                    "UPDATE deliveries SET max_workspace_access='chat_only', updated=? WHERE id=?",
+                    (now, r["id"]),
+                )
+        return revoked_ids
 
     @staticmethod
     def _host_online(seen, now=None):
@@ -235,6 +334,12 @@ class Router:
             else:
                 available = False
                 max_mode = hrow["max_mode"] if hrow else "read_only"
+        effective_auth = {}
+        for a, m in auth.items():
+            if kind == "workspace":
+                effective_auth[a] = _min_workspace_mode(m, max_mode)
+            else:
+                effective_auth[a] = "chat_only"
         return {
             "slug": slug,
             "title": row["title"] or slug,
@@ -243,6 +348,8 @@ class Router:
             "archived": bool(row["archived"]),
             "default_team": team,
             "workspace_auth": auth,
+            "effective_workspace_auth": effective_auth,
+            "auth_epoch": int(row["auth_epoch"] or 1),
             "available": available,
             "host_online": host_online,
             "max_mode": max_mode,
@@ -276,6 +383,8 @@ class Router:
             "archived": False,
             "default_team": [],
             "workspace_auth": {},
+            "effective_workspace_auth": {},
+            "auth_epoch": 0,
             "available": bool(r["available"]) and host_online,
             "host_online": host_online,
             "max_mode": r["max_mode"] or "read_only",
@@ -407,22 +516,23 @@ class Router:
                 raw_auth = data.get("workspace_auth") or {}
                 clean_team, clean_auth = self._validate_team_and_auth(team, raw_auth, kind, "chat_only")
             existing = c.execute(
-                "SELECT removed FROM projects WHERE slug=?", (slug,)
+                "SELECT removed, auth_epoch FROM projects WHERE slug=?", (slug,)
             ).fetchone()
             require(
                 not existing or int(existing["removed"]) == 1,
                 "Project already registered",
             )
             if existing:
+                next_epoch = int(existing["auth_epoch"] or 1) + 1
                 c.execute(
                     """UPDATE projects
-                       SET title=?, host=?, kind=?, archived=0, team=?, auth=?, updated=?, removed=0
+                       SET title=?, host=?, kind=?, archived=0, team=?, auth=?, updated=?, removed=0, auth_epoch=?
                        WHERE slug=?""",
-                    (title, host, kind, json.dumps(clean_team), json.dumps(clean_auth), now, slug),
+                    (title, host, kind, json.dumps(clean_team), json.dumps(clean_auth), now, next_epoch, slug),
                 )
             else:
                 c.execute(
-                    "INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?,0)",
+                    "INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?,0,1)",
                     (slug, title, host, kind, 0, json.dumps(clean_team), json.dumps(clean_auth), now, now),
                 )
             row = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
@@ -443,7 +553,8 @@ class Router:
             title = row["title"]
             archived = int(row["archived"])
             team = json.loads(row["team"])
-            auth = json.loads(row["auth"])
+            old_auth = json.loads(row["auth"])
+            auth = dict(old_auth)
             host_max = "read_only"
             if row["kind"] == "workspace":
                 crow = c.execute(
@@ -462,11 +573,24 @@ class Router:
                 team = patch["default_team"]
             if "workspace_auth" in patch:
                 auth = patch["workspace_auth"]
-            clean_team, clean_auth = self._validate_team_and_auth(team, auth, row["kind"], host_max)
+                clean_team, clean_auth = self._validate_team_and_auth(team, auth, row["kind"], host_max)
+            else:
+                # Preserve existing workspace_auth when editing unrelated fields even if
+                # the host ceiling was lowered after workspace_auth was saved.
+                clean_team, _ = self._validate_team_and_auth(team, {}, row["kind"], host_max)
+                clean_auth = old_auth
+            auth_changed = clean_auth != old_auth
+            next_epoch = int(row["auth_epoch"] or 1) + (1 if auth_changed else 0)
             c.execute(
-                "UPDATE projects SET title=?, archived=?, team=?, auth=?, updated=? WHERE slug=?",
-                (title, archived, json.dumps(clean_team), json.dumps(clean_auth), now, slug),
+                "UPDATE projects SET title=?, archived=?, team=?, auth=?, updated=?, auth_epoch=? WHERE slug=?",
+                (title, archived, json.dumps(clean_team), json.dumps(clean_auth), now, next_epoch, slug),
             )
+            if auth_changed:
+                eff_modes = {
+                    a: (_min_workspace_mode(m, host_max) if row["kind"] == "workspace" else "chat_only")
+                    for a, m in clean_auth.items()
+                }
+                self._enforce_downgrades(c, slug, eff_modes, now, reason="Workspace access revoked")
             updated = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
             return self._project_row_to_dict(c, updated, now)
 
@@ -479,10 +603,13 @@ class Router:
             # the removed project does not reappear in Hub as a legacy project.
             cur = c.execute(
                 """UPDATE projects
-                   SET removed=1, archived=1, team='[]', auth='{}', updated=?
+                   SET removed=1, archived=1, team='[]', auth='{}',
+                       auth_epoch=auth_epoch+1, updated=?
                    WHERE slug=? AND removed=0""",
                 (now, slug),
             )
+            if cur.rowcount > 0:
+                self._enforce_downgrades(c, slug, {}, now, reason="Project removed from Agent Hub")
             return {"ok": True, "slug": slug, "removed": cur.rowcount > 0, "files_untouched": True}
 
     @staticmethod
@@ -581,16 +708,44 @@ class Router:
         return set(participants) if participants else set(eligible_agents)
 
     @staticmethod
-    def _workspace_access_for(c, project, agent, host):
+    def _workspace_access_and_epoch(c, project, agent, host):
         row = c.execute(
-            "SELECT kind, host, auth, removed FROM projects WHERE slug=?", (project,)
+            "SELECT kind, host, auth, removed, auth_epoch FROM projects WHERE slug=?",
+            (project,),
         ).fetchone()
         if not row:
-            return None
+            return None, None
+        epoch = int(row["auth_epoch"] or 1)
         if int(row["removed"]) == 1 or row["kind"] != "workspace":
-            return "chat_only"
+            return "chat_only", epoch
         # Bind workspace authorization strictly to the project's registered host.
         if not row["host"] or row["host"] != host:
+            return "chat_only", epoch
+        auth = json.loads(row["auth"])
+        requested = auth.get(agent, "chat_only")
+        if requested not in WORKSPACE_RANK:
+            return "chat_only", epoch
+        crow = c.execute(
+            "SELECT max_mode FROM host_catalog WHERE host=? AND slug=?",
+            (row["host"], project),
+        ).fetchone()
+        ceiling = crow["max_mode"] if crow and crow["max_mode"] in WORKSPACE_RANK else "read_only"
+        return _min_workspace_mode(requested, ceiling), epoch
+
+    @classmethod
+    def _workspace_access_for(cls, c, project, agent, host):
+        access, _ = cls._workspace_access_and_epoch(c, project, agent, host)
+        return access
+
+    @staticmethod
+    def _enqueue_workspace_cap(c, project, agent):
+        row = c.execute(
+            "SELECT kind, host, auth, removed FROM projects WHERE slug=?",
+            (project,),
+        ).fetchone()
+        if not row:
+            return "legacy"
+        if int(row["removed"]) == 1 or row["kind"] != "workspace":
             return "chat_only"
         auth = json.loads(row["auth"])
         requested = auth.get(agent, "chat_only")
@@ -601,9 +756,38 @@ class Router:
             (row["host"], project),
         ).fetchone()
         ceiling = crow["max_mode"] if crow and crow["max_mode"] in WORKSPACE_RANK else "read_only"
-        if WORKSPACE_RANK[requested] > WORKSPACE_RANK[ceiling]:
-            return ceiling
-        return requested
+        return _min_workspace_mode(requested, ceiling)
+
+    def pop_cancellations(self, iid):
+        with self.db(write=False) as c:
+            pending = c.execute(
+                """SELECT id FROM deliveries
+                   WHERE owner=? AND revoked=1 AND cancel_notified=0
+                   LIMIT 1""",
+                (iid,),
+            ).fetchone()
+            if not pending:
+                return []
+        with self.db() as c:
+            rows = c.execute(
+                """SELECT id, project, error FROM deliveries
+                   WHERE owner=? AND revoked=1 AND cancel_notified=0
+                   ORDER BY id""",
+                (iid,),
+            ).fetchall()
+            if rows:
+                c.executemany(
+                    "UPDATE deliveries SET cancel_notified=1 WHERE id=?",
+                    [(r["id"],) for r in rows],
+                )
+            return [
+                {
+                    "delivery_id": r["id"],
+                    "project": r["project"],
+                    "reason": r["error"] or "Workspace access revoked",
+                }
+                for r in rows
+            ]
 
     def register(self, data, iid=None):
         with self.db() as c:
@@ -692,6 +876,41 @@ class Router:
                 "UPDATE instances SET info=?,seen=? WHERE id=?",
                 (json.dumps(info), time.time(), iid),
             )
+            if result.get("ok"):
+                active_ids = data.get("active_deliveries")
+                cancelled = []
+                if isinstance(active_ids, list) and active_ids:
+                    clean_ids = [int(x) for x in active_ids if isinstance(x, int)]
+                    if clean_ids:
+                        marks = ",".join("?" for _ in clean_ids)
+                        rows = c.execute(
+                            f"SELECT id, project, error FROM deliveries WHERE owner=? AND revoked=1 AND id IN ({marks})",
+                            [iid, *clean_ids],
+                        ).fetchall()
+                        cancelled = [
+                            {
+                                "delivery_id": r["id"],
+                                "project": r["project"],
+                                "reason": r["error"] or "Workspace access revoked",
+                            }
+                            for r in rows
+                        ]
+                else:
+                    cutoff = time.time() - 120
+                    rows = c.execute(
+                        "SELECT id, project, error FROM deliveries WHERE owner=? AND revoked=1 AND updated>=?",
+                        (iid, cutoff),
+                    ).fetchall()
+                    cancelled = [
+                        {
+                            "delivery_id": r["id"],
+                            "project": r["project"],
+                            "reason": r["error"] or "Workspace access revoked",
+                        }
+                        for r in rows
+                    ]
+                if cancelled:
+                    result["cancelled_deliveries"] = cancelled
             return result
 
     @staticmethod
@@ -832,10 +1051,11 @@ class Router:
                 ).fetchone()
                 hops = 0 if sender == "deepak" else (previous[0] if previous else 0) + 1
                 for agent in sorted((targets & members) - {sender, "deepak", "all"}):
+                    max_ws = self._enqueue_workspace_cap(c, project, agent)
                     c.execute(
                         """INSERT OR IGNORE INTO deliveries
-                        (project,room,mid,sender,agent,kind,parent,hops,state,updated)
-                        VALUES(?,?,?,?,?,?,?,?,'queued_offline',?)""",
+                        (project,room,mid,sender,agent,kind,parent,hops,state,updated,max_workspace_access)
+                        VALUES(?,?,?,?,?,?,?,?,'queued_offline',?,?)""",
                         (
                             project,
                             room,
@@ -846,6 +1066,7 @@ class Router:
                             parent,
                             hops,
                             time.time(),
+                            max_ws,
                         ),
                     )
             if not offset or last != offset[0]:
@@ -873,6 +1094,16 @@ class Router:
             }
             if any(r["owner"] == iid and (r["expires"] or 0) > now for r in rows):
                 return
+            active_writers = {
+                row["project"]
+                for row in c.execute(
+                    """SELECT DISTINCT project FROM deliveries
+                       WHERE workspace_access='read_write'
+                         AND state IN ('sent','delivered','processing')
+                         AND revoked=0 AND expires>?""",
+                    (now,),
+                )
+            }
             for r in rows:
                 project, room = r["project"], r["room"]
                 if self._is_project_removed(c, project):
@@ -906,6 +1137,20 @@ class Router:
                 )
                 if not target_id:
                     continue
+                ws_access, auth_epoch = self._workspace_access_and_epoch(
+                    c, project, r["agent"], info["host"]
+                )
+                # Enforce enqueue-time least-privilege cap so queued messages can never
+                # acquire permissions elevated after the message was sent.
+                if ws_access is not None:
+                    cap = r["max_workspace_access"]
+                    if cap == "legacy":
+                        ws_access = "chat_only"
+                    elif cap in WORKSPACE_RANK:
+                        ws_access = _min_workspace_mode(ws_access, cap)
+                # Serialize read_write turns project-wide across all agents and rooms.
+                if ws_access == "read_write" and project in active_writers:
+                    continue
                 # Limit unattended bursts independently of the consecutive-hop limit.
                 if r["sender"] != "deepak":
                     count = c.execute(
@@ -919,8 +1164,10 @@ class Router:
                     )
                 lease = secrets.token_urlsafe(24)
                 c.execute(
-                    "UPDATE deliveries SET owner=?,lease=?,expires=?,state='sent',updated=? WHERE id=?",
-                    (iid, lease, now + LEASE, now, r["id"]),
+                    """UPDATE deliveries
+                       SET owner=?,lease=?,expires=?,state='sent',workspace_access=?,updated=?
+                       WHERE id=?""",
+                    (iid, lease, now + LEASE, ws_access, now, r["id"]),
                 )
                 payload = dict(
                     delivery_id=r["id"],
@@ -936,11 +1183,10 @@ class Router:
                     in_reply_to=r["parent"],
                     **{"from": r["sender"]},
                 )
-                ws_access = self._workspace_access_for(
-                    c, project, r["agent"], info["host"]
-                )
                 if ws_access is not None:
                     payload["workspace_access"] = ws_access
+                if auth_epoch is not None:
+                    payload["workspace_auth_epoch"] = auth_epoch
                 return payload
 
     def ack(self, did, token, body):
@@ -952,6 +1198,7 @@ class Router:
             ).fetchone()
             if not r:
                 raise PermissionError
+            require(not int(r["revoked"] or 0), "Delivery revoked")
             state = body["state"]
             require(
                 r["lease"]
@@ -984,9 +1231,13 @@ class Router:
                         and f"a2a:reply:{r['mid']}" in json.loads(msg["refs_json"]),
                         "Invalid reply",
                     )
+            eff_ws = r["workspace_access"]
+            if "workspace_access" in body and body["workspace_access"] in WORKSPACE_MODES:
+                reported = body["workspace_access"]
+                eff_ws = _min_workspace_mode(eff_ws, reported) if eff_ws in WORKSPACE_RANK else reported
             c.execute(
-                "UPDATE deliveries SET state=?,updated=?,reply=?,error=? WHERE id=?",
-                (state, time.time(), reply, str(body.get("error", ""))[:300], did),
+                "UPDATE deliveries SET state=?,updated=?,reply=?,error=?,workspace_access=? WHERE id=?",
+                (state, time.time(), reply, str(body.get("error", ""))[:300], eff_ws, did),
             )
             return {"ok": True}
 
@@ -1045,7 +1296,7 @@ class Router:
                     dict(row)
                     for row in c.execute(
                         """
-                    SELECT owner AS instance_id,agent,state,updated AS updated_at,error FROM deliveries
+                    SELECT owner AS instance_id,agent,state,updated AS updated_at,error,workspace_access FROM deliveries
                     WHERE project=? AND mid=?""",
                         (project, msg["id"]),
                     )

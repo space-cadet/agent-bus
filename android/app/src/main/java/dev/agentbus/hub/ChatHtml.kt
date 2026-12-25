@@ -12,8 +12,6 @@ object ChatHtml {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" crossorigin="anonymous">
-<script id="katex-js" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js" crossorigin="anonymous"></script>
 <style>
   :root {
     color-scheme: dark;
@@ -103,6 +101,7 @@ object ChatHtml {
   .md-table th { background: rgba(9, 15, 29, 0.65); color: var(--text); font-weight: 600; }
   .md-link { color: var(--accent); text-decoration: underline; }
   .md-file { color: #93c5fd; border-color: rgba(96, 165, 250, 0.35); background: rgba(37, 99, 235, 0.14); }
+  .md-fallback { margin: 0; white-space: pre-wrap; font-family: inherit; font-size: 14px; color: var(--soft); }
   .refs { font-size: 10.5px; color: var(--muted); margin-top: 5px; }
   .mention {
     display: inline-block; color: var(--accent);
@@ -147,6 +146,22 @@ object ChatHtml {
 <script>
   const INLINE_RE = /(`[^`\n]+`)|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d))|(\\\$)|(\[([^\]\n]+)\]\(((?:https?:\/\/|file:\/\/|\.\.?\/|(?:\/[A-Za-z0-9._~-]+){2,})[^\s)]*)\))|(\*\*([^*\n]+?)\*\*)|(~~([^~\n]+?)~~)|(\*(?!\s)([^*\n]+?)(?<!\s)\*)/g;
   let lastMessages = [];
+
+  function reportJsError(msg) {
+    try {
+      if (window.AndroidBridge && window.AndroidBridge.onJsError) {
+        window.AndroidBridge.onJsError(String(msg || 'Unknown JS error'));
+      }
+    } catch (_) {}
+  }
+
+  window.onerror = function(message, source, lineno, colno) {
+    reportJsError(String(message) + ' @' + lineno + ':' + colno);
+    return false;
+  };
+  window.addEventListener('unhandledrejection', (ev) => {
+    reportJsError('Unhandled rejection: ' + (ev && ev.reason ? String(ev.reason) : 'unknown'));
+  });
 
   function el(tag, cls, ...children) {
     const n = document.createElement(tag);
@@ -236,7 +251,7 @@ object ChatHtml {
     const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
     let i = 0;
     const isBlockStart = (ln) =>
-      /^```/.test(ln) ||
+      /^```/.test(ln.trim()) ||
       /^\$\$/.test(ln.trim()) ||
       /^\\\[/.test(ln.trim()) ||
       /^#{1,6}\s+/.test(ln) ||
@@ -441,22 +456,30 @@ object ChatHtml {
     return (document.documentElement.scrollHeight - window.scrollY - window.innerHeight) < 140;
   }
 
-  window.renderMessages = function(msgs, scrollMode) {
-    const shouldAuto = scrollMode === 'auto' && isNearBottom();
-    const prevCount = lastMessages.length;
-    lastMessages = msgs || [];
-    const feed = document.getElementById('feed');
-    if (!lastMessages.length) {
-      feed.replaceChildren(el('div', 'empty', 'No messages yet. Write below to start this conversation.'));
-      return;
-    }
-    feed.replaceChildren(...lastMessages.map((msg) => {
+  function renderSingleMessage(msg) {
+    try {
       const mine = String(msg.from || '').toLowerCase() === 'deepak';
-      const showSubj = msg.subject && msg.subject.trim() && !msg.subject.trim().startsWith(String(msg.body || '').trim().slice(0, 20));
+      const bodyStr = String(msg.body || '');
+      const subjStr = String(msg.subject || '');
+      const showSubj = subjStr.trim() && !subjStr.trim().startsWith(bodyStr.trim().slice(0, 20));
       const subjEl = showSubj ? el('div', 'subj') : null;
-      if (subjEl) appendInline(subjEl, msg.subject);
+      if (subjEl) {
+        try {
+          appendInline(subjEl, subjStr);
+        } catch (err) {
+          subjEl.textContent = subjStr;
+          reportJsError('Subject render fallback #' + msg.id + ': ' + err);
+        }
+      }
       const bodyEl = el('div', 'body');
-      appendMarkdown(bodyEl, msg.body);
+      let fallbackUsed = false;
+      try {
+        appendMarkdown(bodyEl, bodyStr);
+      } catch (err) {
+        fallbackUsed = true;
+        bodyEl.replaceChildren(el('pre', 'md-fallback', bodyStr));
+        reportJsError('Markdown fallback #' + msg.id + ': ' + err);
+      }
       const refsEl = Array.isArray(msg.refs) && msg.refs.length
         ? el('div', 'refs', 'Refs: ' + msg.refs.join(', '))
         : null;
@@ -464,7 +487,7 @@ object ChatHtml {
       reply.type = 'button';
       reply.onclick = () => {
         if (window.AndroidBridge && window.AndroidBridge.onReply) {
-          window.AndroidBridge.onReply(msg.id, String(msg.from || ''), String(msg.subject || ''));
+          window.AndroidBridge.onReply(Number(msg.id) || 0, String(msg.from || ''), subjStr);
         }
       };
       const delivs = Array.isArray(msg.deliveries) ? msg.deliveries : [];
@@ -483,29 +506,107 @@ object ChatHtml {
             return pill;
           }))
         : null;
-      return el('div', 'row' + (mine ? ' mine' : ''),
-        el('div', 'bubble',
-          el('div', 'meta',
-            el('span', 'author', msg.from),
-            el('span', '', '→ ' + msg.to),
-            el('span', 'kind ' + msg.kind, msg.kind),
-            el('span', '', '#' + msg.id)
+      return {
+        fallback: fallbackUsed,
+        node: el('div', 'row' + (mine ? ' mine' : ''),
+          el('div', 'bubble',
+            el('div', 'meta',
+              el('span', 'author', String(msg.from || '?')),
+              el('span', '', '→ ' + String(msg.to || '')),
+              el('span', 'kind ' + String(msg.kind || 'note'), String(msg.kind || 'note')),
+              el('span', '', '#' + String(msg.id || '?'))
+            ),
+            subjEl,
+            bodyEl,
+            refsEl
           ),
-          subjEl,
-          bodyEl,
-          refsEl
+          delivStrip,
+          el('div', 'foot', el('span', '', fmtTime(msg.createdAt)), reply)
         ),
-        delivStrip,
-        el('div', 'foot', el('span', '', fmtTime(msg.createdAt)), reply)
-      );
-    }));
-    if (scrollMode === true || (shouldAuto && lastMessages.length > prevCount)) {
-      requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight));
+      };
+    } catch (err) {
+      reportJsError('Message row fallback #' + (msg && msg.id) + ': ' + err);
+      return {
+        fallback: true,
+        node: el('div', 'row',
+          el('div', 'bubble',
+            el('div', 'meta', el('span', 'author', String((msg && msg.from) || '?')), el('span', '', '#' + String((msg && msg.id) || '?'))),
+            el('div', 'body', el('pre', 'md-fallback', String((msg && msg.body) || '')))
+          )
+        ),
+      };
+    }
+  }
+
+  window.renderMessages = function(msgs, scrollMode) {
+    try {
+      const shouldAuto = scrollMode === 'auto' && isNearBottom();
+      const prevCount = lastMessages.length;
+      lastMessages = Array.isArray(msgs) ? msgs : [];
+      const feed = document.getElementById('feed');
+      if (!feed) return JSON.stringify({ ok: false, error: 'Missing #feed element' });
+      if (!lastMessages.length) {
+        feed.replaceChildren(el('div', 'empty', 'No messages yet. Write below to start this conversation.'));
+        return JSON.stringify({ ok: true, count: 0, failed: 0 });
+      }
+      let failed = 0;
+      const rows = lastMessages.map((msg) => {
+        const res = renderSingleMessage(msg || {});
+        if (res.fallback) failed++;
+        return res.node;
+      });
+      feed.replaceChildren(...rows);
+      if (scrollMode === true || (shouldAuto && lastMessages.length > prevCount)) {
+        requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight));
+      }
+      return JSON.stringify({ ok: true, count: rows.length, failed });
+    } catch (err) {
+      reportJsError('renderMessages failed: ' + err);
+      return JSON.stringify({ ok: false, error: String(err) });
     }
   };
 
-  const k = document.getElementById('katex-js');
-  if (k) k.addEventListener('load', () => { if (lastMessages.length) window.renderMessages(lastMessages, false); });
+  window.renderFromBridge = function(scrollMode) {
+    try {
+      if (!window.AndroidBridge || typeof window.AndroidBridge.getMessagesJson !== 'function') {
+        return JSON.stringify({ ok: false, error: 'AndroidBridge.getMessagesJson unavailable' });
+      }
+      const raw = window.AndroidBridge.getMessagesJson();
+      const msgs = JSON.parse(raw || '[]');
+      return window.renderMessages(msgs, scrollMode);
+    } catch (err) {
+      reportJsError('renderFromBridge failed: ' + err);
+      return JSON.stringify({ ok: false, error: String(err) });
+    }
+  };
+
+  // Load KaTeX asynchronously so offline/slow CDN can never block initial chat rendering.
+  function loadKatexAsync() {
+    try {
+      const css = document.createElement('link');
+      css.rel = 'stylesheet';
+      css.href = 'https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css';
+      css.crossOrigin = 'anonymous';
+      document.head.appendChild(css);
+
+      const js = document.createElement('script');
+      js.id = 'katex-js';
+      js.async = true;
+      js.src = 'https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js';
+      js.crossOrigin = 'anonymous';
+      js.addEventListener('load', () => {
+        if (lastMessages.length) window.renderMessages(lastMessages, false);
+      });
+      document.head.appendChild(js);
+    } catch (_) {}
+  }
+
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge.onPageReady === 'function') {
+      window.AndroidBridge.onPageReady();
+    }
+  } catch (_) {}
+  setTimeout(loadKatexAsync, 0);
 </script>
 </body>
 </html>"""

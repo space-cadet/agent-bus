@@ -214,4 +214,37 @@ class HubClientTest {
         assertEquals(listOf("timesarrow-articles", "agent-bus"), RoomDefaults.visibleProjects(all, false).map { it.slug })
         assertEquals(listOf("timesarrow-articles", "agent-bus", "old-paper"), RoomDefaults.visibleProjects(all, true).map { it.slug })
     }
+
+    @Test
+    fun parseEffectiveWorkspaceAuthAndChatHtmlResilience() {
+        val projJson = """
+            {
+              "slug": "lab",
+              "title": "Lab",
+              "host": "deepak-mac",
+              "kind": "workspace",
+              "registered": true,
+              "available": true,
+              "host_online": true,
+              "max_mode": "read_only",
+              "default_team": [],
+              "workspace_auth": {"claude": "read_write", "codex": "read_only"},
+              "effective_workspace_auth": {"claude": "read_only", "codex": "read_only"}
+            }
+        """.trimIndent()
+        val p = BusCache.parseProjectSummary(org.json.JSONObject(projJson))
+        assertTrue(p.defaultTeam.isEmpty())
+        assertEquals("read_write", p.workspaceAuth["claude"])
+        assertEquals("read_only", p.effectiveAuthFor("claude"))
+        assertEquals("chat_only", p.effectiveAuthFor("neon"))
+
+        // ChatHtml must not block initial render on remote KaTeX tags in <head>,
+        // and must include bridge readiness, per-message fallback, and JS error reporting.
+        val head = ChatHtml.TEMPLATE.substringBefore("</head>")
+        assertTrue(!head.contains("cdn.jsdelivr.net"))
+        assertTrue(ChatHtml.TEMPLATE.contains("window.renderFromBridge"))
+        assertTrue(ChatHtml.TEMPLATE.contains("onPageReady"))
+        assertTrue(ChatHtml.TEMPLATE.contains("onJsError"))
+        assertTrue(ChatHtml.TEMPLATE.contains("md-fallback"))
+    }
 }

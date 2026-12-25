@@ -2,6 +2,28 @@
 
 # Edit History
 
+- **2026-12-25 19:15:59 GMT+5:30** (evening) [T5]: Emmy recorded Deepak’s requested room-aware adapter and agent-native public onboarding handoff for Neon; live membership and project authorization verified, no code changes or deployment.
+  - Created: `memory-bank/implementation-details/emmy-handoff-2026-12-25.md`
+- **2026-12-25 18:13:30 GMT+5:30** (evening) [T11]: Resolved all Astra round-3 review findings, Android chat rendering regression, and permissions checkbox UI: (1) ChatHtml.kt/ProjectActivity.kt non-blocking async KaTeX loading, immediate onPageReady, renderFromBridge via getMessagesJson, confirmed-result lastRenderFingerprint gating with retry, per-message plain-text fallback, WebChromeClient/window.onerror diagnostics, and onRenderProcessGone recovery; (2) agent_bus_router.py/mcp/listener/bridge enqueue-time max_workspace_access cap preventing queued-message privilege escalation, active-execution revocation via SSE event:cancel + 2s busy heartbeat + subprocess group kill + 409 late-ack rejection, monotonic auth_epoch invalidating sessions across revoke+regrant, project-wide read_write serialization (router + OS fcntl.flock lock), shared-registry precedence over stale legacy local mappings, effective_workspace_auth reporting, and Router._db_lock fixing SQLite WAL close/connect contention; (3) Web Hub (hub.js?v=14, hub.css?v=10) and Android (Ui.kt, MainActivity.kt, ProjectActivity.kt, AgentBusClient.kt) side-by-side [Read][Write] checkboxes decoupled from Default Team, PATCH-only workspace_auth preserving empty teams, and dirty-draft preservation across background refreshes. Verified 61/61 Python tests (including disposable-repo concurrent writer and active-kill tests), 5/5 Android JVM tests, lintVitalRelease, assembleDebug, assembleRelease, and node --check hub/hub.js.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_listener.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/AgentBusClient.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/BusCache.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ChatHtml.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/MainActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Models.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/ProjectActivity.kt`
+  - Modified: `android/app/src/main/java/dev/agentbus/hub/Ui.kt`
+  - Modified: `android/app/src/test/java/dev/agentbus/hub/HubClientTest.kt`
+  - Modified: `hub/hub.css`
+  - Modified: `hub/hub.js`
+  - Modified: `hub/index.html`
+  - Modified: `memory-bank/implementation-details/android-hub-and-pairing.md`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Modified: `tests/test_bridge.py`
+  - Modified: `tests/test_router.py`
 - **2026-12-25 17:38:10 GMT+5:30** (evening) [T11]: Fixed single-line display-math hang and added file:// / local-path Markdown file chips in ChatHtml.kt and hub.js; exposed Mac-discovered workspace metadata for unregistered legacy projects in /api/overview and /board; added 1-tap [Chat | Read | Write] Ui.AccessPicker in Android Project Workspace and in-chat settings dialog plus Web Hub Project Workspace and chat Inspector parity; updated all 5 knowledge-layer docs. 54/54 Python tests and 4/4 Android JVM tests passing; VPS (hub.js?v=13) and Android APK deployed.
   - Modified: `agent_bus_bridge.py`
   - Modified: `agent_bus_host.py`

@@ -39,6 +39,11 @@
   let lastRenderedKey = '';
   let lastRenderedCount = 0;
   let lastRenderedFingerprint = '';
+  let projectDetailDirty = false;
+  let projectDetailDirtySlug = '';
+  let inspectorAccessDirty = false;
+  let inspectorPolicyDirty = false;
+  let inspectorDirtyKey = '';
 
   // -------------------- Routing --------------------
   function parseRoute() {
@@ -660,12 +665,22 @@
   }
 
   function openProjectWorkspace(slug, push = true) {
+    if (selectedProjectDetail !== slug) {
+      projectDetailDirty = false;
+      projectDetailDirtySlug = '';
+    }
     selectedProjectDetail = slug;
     switchView('projects', push);
     renderProjectsView();
   }
 
   function selectConversation(project, threadId, push = true) {
+    const nextKey = `${project}::${threadId}`;
+    if (inspectorDirtyKey !== nextKey) {
+      inspectorAccessDirty = false;
+      inspectorPolicyDirty = false;
+      inspectorDirtyKey = nextKey;
+    }
     currentProject = project;
     activeThread = threadId;
     replyTarget = null;
@@ -810,8 +825,9 @@
     const board = boards.get(currentProject);
     const meta = projectMetaFor(currentProject);
     const wsBanner = $('workspace-banner');
+    const effAuth = (meta && (meta.effective_workspace_auth || meta.workspace_auth)) || {};
     const writers = meta && meta.kind === 'workspace' && meta.available !== false
-      ? Object.entries(meta.workspace_auth || {}).filter(([, m]) => m === 'read_write').map(([a]) => a)
+      ? Object.entries(effAuth).filter(([, m]) => m === 'read_write').map(([a]) => a)
       : [];
     if (meta && meta.kind === 'workspace' && meta.available === false) {
       wsBanner.hidden = false;
@@ -896,7 +912,8 @@
               const st = d.state || 'sent';
               const label = st === 'queued_offline' ? 'queued' : st.replace('_', ' ');
               const pill = el('span', `deliv-pill ${st}`, `${target}: ${label}`);
-              pill.title = d.error || (st === 'queued_offline' ? 'queued (waiting for an idle instance)' : st);
+              const wsNote = d.workspace_access ? ` · access: ${d.workspace_access}` : '';
+              pill.title = (d.error || (st === 'queued_offline' ? 'queued (waiting for an idle instance)' : st)) + wsNote;
               if (st === 'failed' && d.error) {
                 pill.addEventListener('click', () => alert(`${target} delivery failed:\n\n${d.error}`));
               }
@@ -919,11 +936,64 @@
     }
   }
 
-  function renderInspector() {
+  function buildAccessCheckboxes(initialMode, allowWrite, onChange) {
+    const readCb = document.createElement('input');
+    readCb.type = 'checkbox';
+    const writeCb = document.createElement('input');
+    writeCb.type = 'checkbox';
+    writeCb.disabled = !allowWrite;
+
+    const effInit = (!allowWrite && initialMode === 'read_write') ? 'read_only' : (initialMode || 'chat_only');
+    readCb.checked = effInit === 'read_only' || effInit === 'read_write';
+    writeCb.checked = allowWrite && effInit === 'read_write';
+
+    const readLbl = el('label', 'perm-check', readCb, 'Read');
+    const writeLbl = el('label', `perm-check${allowWrite ? '' : ' disabled'}`, writeCb, '✎ Write');
+    if (!allowWrite) writeLbl.title = 'Host ceiling is read_only';
+
+    const syncStyle = () => {
+      readLbl.classList.toggle('is-read', readCb.checked && !writeCb.checked);
+      writeLbl.classList.toggle('is-write', writeCb.checked);
+    };
+    syncStyle();
+
+    readCb.addEventListener('change', () => {
+      if (!readCb.checked) writeCb.checked = false;
+      syncStyle();
+      if (onChange) onChange(getMode());
+    });
+    writeCb.addEventListener('change', () => {
+      if (writeCb.checked) readCb.checked = true;
+      syncStyle();
+      if (onChange) onChange(getMode());
+    });
+
+    function getMode() {
+      if (allowWrite && writeCb.checked) return 'read_write';
+      if (readCb.checked) return 'read_only';
+      return 'chat_only';
+    }
+
+    return {
+      el: el('div', 'perm-checks', readLbl, writeLbl),
+      getMode,
+    };
+  }
+
+  function renderInspector(fromBackgroundRefresh = false) {
     const body = $('inspector-body');
     if (!currentProject) {
       body.replaceChildren(el('p', 'muted-xs', 'Select a conversation to see details.'));
       return;
+    }
+    const convKey = `${currentProject}::${activeThread}`;
+    if (fromBackgroundRefresh && (inspectorAccessDirty || inspectorPolicyDirty) && inspectorDirtyKey === convKey) {
+      return;
+    }
+    if (inspectorDirtyKey !== convKey) {
+      inspectorAccessDirty = false;
+      inspectorPolicyDirty = false;
+      inspectorDirtyKey = convKey;
     }
     const board = boards.get(currentProject);
     const sessions = ((overview && overview.sessions) || []).filter((s) => s.project === currentProject);
@@ -954,21 +1024,19 @@
         const agents = knownAgentsOnly();
         const maxMode = meta.max_mode || hostMaxModeFor(meta.host);
         const allowWrite = maxMode === 'read_write';
-        const defaultMac = new Set(agents.filter((a) => ['claude', 'codex', 'neon'].includes(a)));
-        const selects = new Map();
-        const rows = el('div', 'team-rows');
+        const effAuth = meta.effective_workspace_auth || meta.workspace_auth || {};
+        const pickers = new Map();
+        const dirtyTag = el('span', 'unsaved-tag', '');
+        const rows = el('div', 'team-rows', el('div', 'team-head', el('span', '', 'Agent'), el('span', '', 'Folder access')));
         for (const a of agents) {
-          const cur = meta.registered
-            ? ((meta.workspace_auth || {})[a] || 'chat_only')
-            : (defaultMac.has(a) ? 'read_only' : 'chat_only');
-          const sel = el('select', 'small-select',
-            Object.assign(el('option', '', 'Chat only'), { value: 'chat_only' }),
-            Object.assign(el('option', '', 'Read'), { value: 'read_only' }),
-            ...(allowWrite ? [Object.assign(el('option', '', '✎ Write'), { value: 'read_write' })] : [])
-          );
-          sel.value = (!allowWrite && cur === 'read_write') ? 'read_only' : cur;
-          selects.set(a, sel);
-          rows.append(el('div', 'team-row', el('span', '', a), sel));
+          const cur = meta.registered ? (effAuth[a] || 'chat_only') : 'chat_only';
+          const picker = buildAccessCheckboxes(cur, allowWrite, () => {
+            inspectorAccessDirty = true;
+            inspectorDirtyKey = convKey;
+            dirtyTag.textContent = 'Unsaved changes';
+          });
+          pickers.set(a, picker);
+          rows.append(el('div', 'team-row', el('span', '', a), picker.el));
         }
         const stEl = el('span', 'muted-xs', '');
         const saveAccessBtn = el('button', 'btn small primary', meta.registered ? 'Save folder access' : 'Enable & save access');
@@ -978,7 +1046,7 @@
           stEl.textContent = 'Saving…';
           try {
             const auth = {};
-            for (const [a, sel] of selects.entries()) auth[a] = sel.value;
+            for (const [a, picker] of pickers.entries()) auth[a] = picker.getMode();
             if (meta.registered) {
               await api(`./api/projects/${encodeURIComponent(meta.slug)}`, {
                 method: 'PATCH',
@@ -992,11 +1060,13 @@
                   slug: meta.slug,
                   host: meta.host,
                   title: meta.title || meta.slug,
-                  default_team: agents,
+                  default_team: [],
                   workspace_auth: auth,
                 }),
               });
             }
+            inspectorAccessDirty = false;
+            dirtyTag.textContent = '';
             stEl.textContent = 'Saved.';
             await refreshAll();
           } catch (err) {
@@ -1005,7 +1075,7 @@
             saveAccessBtn.disabled = false;
           }
         });
-        wsGroup.append(rows, el('div', 'card-actions', saveAccessBtn), stEl);
+        wsGroup.append(rows, el('div', 'card-actions', saveAccessBtn, dirtyTag), stEl);
       }
       const manageBtn = el('button', 'btn small ghost', 'Open project workspace');
       manageBtn.type = 'button';
@@ -1082,6 +1152,17 @@
     const status = el('span', 'muted-xs', '');
     const saveBtn = el('button', 'btn small', 'Save policy');
     saveBtn.type = 'submit';
+    const markPolicyDirty = () => {
+      inspectorPolicyDirty = true;
+      inspectorDirtyKey = `${project}::${threadId}`;
+    };
+    titleIn.addEventListener('input', markPolicyDirty);
+    memSel.addEventListener('change', markPolicyDirty);
+    autoSel.addEventListener('change', markPolicyDirty);
+    hopsIn.addEventListener('input', markPolicyDirty);
+    bcastIn.addEventListener('change', markPolicyDirty);
+    for (const cb of checkInputs.values()) cb.addEventListener('change', markPolicyDirty);
+
     const form = el('form', 'insp-policy-form',
       el('label', '', 'Display title', titleIn),
       el('label', '', 'Participants', memSel),
@@ -1112,6 +1193,7 @@
             human_broadcast: bcastIn.checked,
           }),
         });
+        inspectorPolicyDirty = false;
         status.textContent = 'Saved.';
         await refreshAll();
       } catch (err) {
@@ -1130,44 +1212,42 @@
     return (h && h.max_mode) || 'read_only';
   }
 
-  function renderTeamEditor(container, agents, selectedTeam, workspaceAuth, isWorkspace, maxMode = 'read_write') {
+  function renderTeamEditor(container, agents, selectedTeam, workspaceAuth, isWorkspace, maxMode = 'read_write', onDirty = null) {
     const teamSet = new Set(selectedTeam || []);
     const allowWrite = isWorkspace && maxMode === 'read_write';
     const controls = [];
-    container.replaceChildren(...agents.map((agent) => {
+    const header = el('div', 'team-head',
+      el('span', '', 'Default team'),
+      isWorkspace ? el('span', '', 'Folder access') : el('span', '', 'Chat only')
+    );
+    const rows = agents.map((agent) => {
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = teamSet.has(agent);
-      const opts = [
-        Object.assign(el('option', '', 'Chat only'), { value: 'chat_only' }),
-        Object.assign(el('option', '', 'Read'), { value: 'read_only' }),
-      ];
-      if (allowWrite) opts.push(Object.assign(el('option', '', '✎ Write'), { value: 'read_write' }));
-      const sel = el('select', '', ...opts);
-      const rawMode = workspaceAuth && workspaceAuth[agent]
-        ? workspaceAuth[agent]
-        : (cb.checked && isWorkspace ? 'read_only' : 'chat_only');
-      const curMode = !isWorkspace ? 'chat_only' : (!allowWrite && rawMode === 'read_write' ? 'read_only' : rawMode);
-      sel.value = curMode;
-      sel.disabled = !isWorkspace;
-      cb.addEventListener('change', () => {
-        if (isWorkspace && cb.checked && sel.value === 'chat_only') sel.value = 'read_only';
-        if (!cb.checked) sel.value = 'chat_only';
+      cb.addEventListener('change', () => { if (onDirty) onDirty(); });
+      if (!isWorkspace) {
+        controls.push({ agent, cb, picker: null });
+        return el('div', 'team-row', el('label', '', cb, agent), el('span', 'muted-xs', 'Chat only'));
+      }
+      const rawMode = (workspaceAuth && workspaceAuth[agent]) || 'chat_only';
+      const picker = buildAccessCheckboxes(rawMode, allowWrite, () => {
+        if (onDirty) onDirty();
       });
-      controls.push({ agent, cb, sel });
-      return el('div', 'team-row', el('label', '', cb, agent), sel);
-    }));
+      controls.push({ agent, cb, picker });
+      return el('div', 'team-row', el('label', '', cb, agent), picker.el);
+    });
+    container.replaceChildren(header, ...rows);
     return () => {
       const team = controls.filter((c) => c.cb.checked).map((c) => c.agent);
       const auth = {};
       if (isWorkspace) {
-        for (const c of controls) auth[c.agent] = c.sel.value;
+        for (const c of controls) auth[c.agent] = c.picker ? c.picker.getMode() : 'chat_only';
       }
       return { default_team: team, workspace_auth: auth };
     };
   }
 
-  function renderProjectDetailView(p) {
+  function renderProjectDetailView(p, fromBackgroundRefresh = false) {
     const pane = $('project-detail-pane');
     const title = p.title || p.slug;
     $('projects-heading').textContent = title;
@@ -1201,7 +1281,24 @@
       chatsList
     );
 
+    // Preserve unsaved team/permission edits during background SSE/poll refreshes.
+    const existingProps = pane.querySelector('[data-proj-props-slug]');
+    if (
+      fromBackgroundRefresh &&
+      projectDetailDirty &&
+      projectDetailDirtySlug === p.slug &&
+      existingProps &&
+      existingProps.dataset.projPropsSlug === p.slug
+    ) {
+      const layout = pane.querySelector('.proj-detail-layout');
+      if (layout && layout.firstChild) {
+        layout.replaceChild(chatsSection, layout.firstChild);
+        return;
+      }
+    }
+
     const propsSection = el('div', 'proj-detail-section');
+    propsSection.dataset.projPropsSlug = p.slug;
     const tags = [];
     if (p.registered) {
       tags.push(el('span', 'mini-tag', p.kind === 'workspace' ? `Mac (${p.host})` : 'Discussion'));
@@ -1226,17 +1323,23 @@
     if (p.registered || hasMacWorkspace) {
       const teamBox = el('div', 'team-rows');
       const agents = knownAgentsOnly();
-      const defaultMac = agents.filter((a) => ['claude', 'codex', 'neon'].includes(a));
-      const initTeam = p.registered ? (p.default_team || []) : (defaultMac.length ? defaultMac : agents);
-      const initAuth = p.registered ? (p.workspace_auth || {}) : null;
+      const initTeam = p.registered ? (p.default_team || []) : [];
+      const effAuth = p.effective_workspace_auth || p.workspace_auth || {};
+      const initAuth = p.registered ? effAuth : {};
       const maxMode = hasMacWorkspace ? (p.max_mode || hostMaxModeFor(p.host)) : 'chat_only';
+      const dirtyTag = el('span', 'unsaved-tag', '');
       const readTeamValues = renderTeamEditor(
         teamBox,
         agents,
         initTeam,
         initAuth,
         hasMacWorkspace,
-        maxMode
+        maxMode,
+        () => {
+          projectDetailDirty = true;
+          projectDetailDirtySlug = p.slug;
+          dirtyTag.textContent = 'Unsaved changes';
+        }
       );
       const saveStatus = el('span', 'muted-xs', '');
       const saveBtn = el('button', 'btn small primary', p.registered ? 'Save team & permissions' : 'Enable & save permissions');
@@ -1264,6 +1367,9 @@
               }),
             });
           }
+          projectDetailDirty = false;
+          projectDetailDirtySlug = '';
+          dirtyTag.textContent = '';
           saveStatus.textContent = 'Saved.';
           await refreshAll();
         } catch (err) {
@@ -1281,12 +1387,12 @@
       }
       propsSection.append(
         el('p', 'muted-xs', !p.registered && hasMacWorkspace
-          ? `Matched Mac folder on ${p.host}. Choose Read / Write access per agent and click Enable & save to manage permissions.`
+          ? `Matched Mac folder on ${p.host}. Default team and folder permissions are separate — check only what you want and save.`
           : hasMacWorkspace
-            ? 'Grant or retract Read / Write access per agent. Changing permissions resets that agent’s CLI session on its next turn.'
+            ? 'Team membership and folder access are independent. Revoking access cancels active turns and resets that agent’s CLI session.'
             : 'Discussion-only project (no local workspace access).'),
         teamBox,
-        el('div', 'card-actions', ...actions),
+        el('div', 'card-actions', ...actions, dirtyTag),
         saveStatus
       );
     } else {
@@ -1296,15 +1402,17 @@
     pane.replaceChildren(el('div', 'proj-detail-layout', chatsSection, propsSection));
   }
 
-  function renderProjectsView() {
+  function renderProjectsView(fromBackgroundRefresh = false) {
     if (!overview) return;
     if (selectedProjectDetail) {
       const target = (overview.projects || []).find((p) => p.slug === selectedProjectDetail);
       if (target) {
-        renderProjectDetailView(target);
+        renderProjectDetailView(target, fromBackgroundRefresh);
         return;
       }
       selectedProjectDetail = '';
+      projectDetailDirty = false;
+      projectDetailDirtySlug = '';
     }
     $('projects-heading').textContent = 'Projects';
     $('projects-sub').textContent = 'Click any project to view its chats, assigned agents, and Read/Write permissions.';
@@ -1351,10 +1459,13 @@
       if (ind.has_memory_bank) tags.push(el('span', 'mini-tag', 'Memory Bank'));
       if (ind.has_latex) tags.push(el('span', 'mini-tag', 'LaTeX'));
 
+      const effAuth = p.effective_workspace_auth || p.workspace_auth || {};
       const teamChips = (p.default_team || []).map((a) => {
-        const raw = (p.workspace_auth || {})[a] || 'chat_only';
-        const mode = raw === 'read_write' ? '✎ Write' : raw === 'read_only' ? 'Read' : 'Chat';
-        const cls = raw === 'read_write' ? 'warn' : raw === 'read_only' ? 'ok' : '';
+        const req = (p.workspace_auth || {})[a] || 'chat_only';
+        const eff = effAuth[a] || 'chat_only';
+        const capped = req !== eff;
+        const mode = eff === 'read_write' ? '✎ Write' : eff === 'read_only' ? (capped ? 'Read (capped)' : 'Read') : 'Chat';
+        const cls = eff === 'read_write' ? 'warn' : eff === 'read_only' ? 'ok' : '';
         return el('span', `mini-tag ${cls}`, `${a}: ${mode}`);
       });
 
@@ -1422,7 +1533,7 @@
         $('ap-selected-summary').textContent = `Selected: ${d.name} (${d.slug}) on ${d.host_label || d.host}${d.root_label ? ` · ${d.root_label}` : ''}`;
         const agents = knownAgentsOnly();
         const defaultTeam = agents.filter((a) => ['claude', 'codex', 'neon'].includes(a));
-        getAddTeamValues = renderTeamEditor($('ap-team-list'), agents, defaultTeam.length ? defaultTeam : agents, null, true, d.max_mode || 'read_only');
+        getAddTeamValues = renderTeamEditor($('ap-team-list'), agents, defaultTeam.length ? defaultTeam : agents, {}, true, d.max_mode || 'read_only');
         renderAddProjectCatalog();
       });
       return btn;
@@ -1440,7 +1551,7 @@
     const agents = knownAgentsOnly();
     const defaultTeam = agents.filter((a) => ['claude', 'codex', 'neon'].includes(a));
     const maxMode = isWs ? ((selectedDiscovered && selectedDiscovered.max_mode) || 'read_write') : 'chat_only';
-    getAddTeamValues = renderTeamEditor($('ap-team-list'), agents, defaultTeam.length ? defaultTeam : agents, null, isWs, maxMode);
+    getAddTeamValues = renderTeamEditor($('ap-team-list'), agents, defaultTeam.length ? defaultTeam : agents, {}, isWs, maxMode);
   }
 
   async function openAddProjectDialog() {
@@ -1466,12 +1577,12 @@
     $('ps-title').value = proj.title || proj.slug;
     $('ps-archived').checked = Boolean(proj.archived);
     $('ps-error').textContent = '';
-    const maxMode = proj.kind === 'workspace' ? hostMaxModeFor(proj.host) : 'chat_only';
+    const maxMode = proj.kind === 'workspace' ? (proj.max_mode || hostMaxModeFor(proj.host)) : 'chat_only';
     getEditTeamValues = renderTeamEditor(
       $('ps-team-list'),
       knownAgentsOnly(),
       proj.default_team || [],
-      proj.workspace_auth || {},
+      proj.effective_workspace_auth || proj.workspace_auth || {},
       proj.kind === 'workspace',
       maxMode
     );
@@ -1711,9 +1822,9 @@
       syncRecipientSelects();
       renderAgentsStrip();
       renderSidebarConversations();
-      renderProjectsView();
+      renderProjectsView(true);
       renderChat(false);
-      renderInspector();
+      renderInspector(true);
       renderAgentsView();
       renderLocksView();
       if (activeView === 'log') await loadLogs();
@@ -1870,6 +1981,8 @@
   $('attention-btn').addEventListener('click', () => switchView('agents'));
   $('project-back-btn').addEventListener('click', () => {
     selectedProjectDetail = '';
+    projectDetailDirty = false;
+    projectDetailDirtySlug = '';
     writeRoute(true);
     renderProjectsView();
   });

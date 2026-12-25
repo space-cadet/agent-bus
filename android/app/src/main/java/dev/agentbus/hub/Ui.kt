@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -173,14 +174,20 @@ object Ui {
 
     class AccessPicker(
         val view: LinearLayout,
-        private var current: String,
-        private val buttons: List<Pair<String, TextView>>,
-        private val applyStyle: (String) -> Unit,
+        private val readBox: CheckBox,
+        private val writeBox: CheckBox,
+        private val allowWrite: Boolean,
+        private val applyState: (String) -> Unit,
     ) {
-        val mode: String get() = current
+        val mode: String
+            get() = when {
+                allowWrite && writeBox.isChecked -> "read_write"
+                readBox.isChecked -> "read_only"
+                else -> "chat_only"
+            }
+
         fun setMode(next: String) {
-            current = if (buttons.any { it.first == next }) next else "chat_only"
-            applyStyle(current)
+            applyState(next)
         }
     }
 
@@ -190,70 +197,71 @@ object Ui {
         allowWrite: Boolean,
         onChange: (String) -> Unit = {},
     ): AccessPicker {
-        val options = if (allowWrite) {
-            listOf("chat_only" to "Chat", "read_only" to "Read", "read_write" to "✎ Write")
-        } else {
-            listOf("chat_only" to "Chat", "read_only" to "Read")
-        }
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val buttons = mutableListOf<Pair<String, TextView>>()
-        lateinit var picker: AccessPicker
-        fun style(active: String) {
-            for ((code, tv) in buttons) {
-                val sel = code == active
-                val fill = when {
-                    !sel -> ctx.getColor(R.color.app_card_alt)
-                    code == "read_write" -> ctx.getColor(R.color.app_amber)
-                    code == "read_only" -> ctx.getColor(R.color.app_green)
-                    else -> ctx.getColor(R.color.app_border)
-                }
-                val fg = when {
-                    !sel -> ctx.getColor(R.color.app_dim)
-                    code == "chat_only" -> ctx.getColor(R.color.app_text)
-                    else -> ctx.getColor(R.color.app_bg)
-                }
-                val stroke = when {
-                    sel && code == "read_write" -> ctx.getColor(R.color.app_amber)
-                    sel && code == "read_only" -> ctx.getColor(R.color.app_green)
-                    sel -> ctx.getColor(R.color.app_accent)
-                    else -> ctx.getColor(R.color.app_border)
-                }
-                tv.setTextColor(fg)
-                tv.background = GradientDrawable().apply {
-                    setColor(fill)
-                    cornerRadius = dp(ctx, 8).toFloat()
-                    setStroke(dp(ctx, 1), stroke)
-                }
-            }
+        val readBox = CheckBox(ctx).apply {
+            text = "Read"
+            textSize = 12f
+            setTextColor(ctx.getColor(R.color.app_text))
         }
-        val safeInit = if (options.any { it.first == initialMode }) initialMode
-        else if (initialMode == "read_write") "read_only" else "chat_only"
-        for ((idx, pair) in options.withIndex()) {
-            val (code, label) = pair
-            val tv = TextView(ctx).apply {
-                text = label
-                textSize = 11.5f
-                setTypeface(typeface, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(ctx, 9), dp(ctx, 5), dp(ctx, 9), dp(ctx, 5))
-                setOnClickListener {
-                    picker.setMode(code)
-                    onChange(code)
-                }
-            }
-            buttons.add(code to tv)
-            row.addView(
-                tv,
-                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-                    if (idx > 0) leftMargin = dp(ctx, 4)
-                },
+        val writeBox = CheckBox(ctx).apply {
+            text = "✎ Write"
+            textSize = 12f
+            isEnabled = allowWrite
+            alpha = if (allowWrite) 1f else 0.42f
+            setTextColor(ctx.getColor(if (allowWrite) R.color.app_amber else R.color.app_dim))
+        }
+        var updating = false
+        lateinit var picker: AccessPicker
+
+        fun styleBoxes() {
+            readBox.setTextColor(ctx.getColor(if (readBox.isChecked && !writeBox.isChecked) R.color.app_green else R.color.app_text))
+            writeBox.setTextColor(
+                ctx.getColor(
+                    when {
+                        !allowWrite -> R.color.app_dim
+                        writeBox.isChecked -> R.color.app_amber
+                        else -> R.color.app_text
+                    }
+                )
             )
         }
-        picker = AccessPicker(row, safeInit, buttons, ::style)
-        style(safeInit)
+
+        fun applyState(next: String) {
+            updating = true
+            val eff = if (!allowWrite && next == "read_write") "read_only" else next
+            readBox.isChecked = eff == "read_only" || eff == "read_write"
+            writeBox.isChecked = allowWrite && eff == "read_write"
+            styleBoxes()
+            updating = false
+        }
+
+        readBox.setOnCheckedChangeListener { _, checked ->
+            if (updating) return@setOnCheckedChangeListener
+            updating = true
+            if (!checked) writeBox.isChecked = false
+            styleBoxes()
+            updating = false
+            onChange(picker.mode)
+        }
+        writeBox.setOnCheckedChangeListener { _, checked ->
+            if (updating) return@setOnCheckedChangeListener
+            updating = true
+            if (checked) readBox.isChecked = true
+            styleBoxes()
+            updating = false
+            onChange(picker.mode)
+        }
+
+        row.addView(readBox, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        row.addView(
+            writeBox,
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(ctx, 6) },
+        )
+        picker = AccessPicker(row, readBox, writeBox, allowWrite, ::applyState)
+        applyState(initialMode)
         return picker
     }
 

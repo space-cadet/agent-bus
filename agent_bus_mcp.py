@@ -2465,6 +2465,12 @@ def run_serve(argv: list[str]) -> int:
                 version = notifier._version
                 until = time.monotonic() + 300
                 while time.monotonic() < until:
+                    cancellations = router.pop_cancellations(iid)
+                    for cancel_ev in cancellations:
+                        self.wfile.write(
+                            f"event: cancel\ndata: {json.dumps(cancel_ev)}\n\n".encode()
+                        )
+                        self.wfile.flush()
                     event = router.claim(iid)
                     if event:
                         self.wfile.write(
@@ -2612,6 +2618,8 @@ def run_serve(argv: list[str]) -> int:
                                     "archived": meta["archived"],
                                     "default_team": meta["default_team"],
                                     "workspace_auth": meta["workspace_auth"],
+                                    "effective_workspace_auth": meta.get("effective_workspace_auth", meta["workspace_auth"]),
+                                    "auth_epoch": meta.get("auth_epoch", 1),
                                     "available": meta["available"],
                                     "host_online": meta["host_online"],
                                     "max_mode": meta.get("max_mode", "read_only"),
@@ -2790,7 +2798,8 @@ def run_serve(argv: list[str]) -> int:
                     self._json(401, {"error": "Unauthorized"})
                 except (KeyError, ValueError, TypeError) as exc:
                     self._json(
-                        409 if str(exc) == "Stale lease" else 400, {"error": str(exc)}
+                        409 if str(exc) in ("Stale lease", "Delivery revoked") else 400,
+                        {"error": str(exc)},
                     )
                 return
 

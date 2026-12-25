@@ -74,7 +74,11 @@ data class ProjectSummary(
     val maxMode: String = "read_only",
     val defaultTeam: List<String> = emptyList(),
     val workspaceAuth: Map<String, String> = emptyMap(),
-)
+    val effectiveWorkspaceAuth: Map<String, String> = emptyMap(),
+) {
+    fun effectiveAuthFor(agent: String): String =
+        effectiveWorkspaceAuth[agent] ?: workspaceAuth[agent] ?: "chat_only"
+}
 
 data class AttentionItem(
     val type: String,
@@ -122,6 +126,7 @@ data class MessageDelivery(
     val instanceId: String,
     val state: String,
     val error: String,
+    val workspaceAccess: String = "",
 )
 
 data class OverviewSnapshot(

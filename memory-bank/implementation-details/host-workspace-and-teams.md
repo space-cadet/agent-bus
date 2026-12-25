@@ -1,21 +1,26 @@
 # Host Discovery, Workspaces & Team Policies (`T10`, `T11`)
 
-*Updated: 2026-12-25 17:38:00 IST*
+*Updated: 2026-12-25 18:15:00 IST*
 
 Broad feature specification covering Release 1 backend, host service, adapter, Web Hub, and Android work for project discovery, workspace authorization, and team/room membership (`T10`, `T11`).
 
 > **Implementation status (2026-12-25):**
-> - `T10` (`agent_bus_host.py`, `agent_bus_bridge.py`, `agent_bus_router.py`, `agent_bus_mcp.py`) is committed (`8476465`) and **deployed live** on VPS (`rollout-20261225-t10/` backup) and Mac LaunchAgent `dev.agentbus.host.agent-bus` (`host_id: "deepak-mac"`, ceiling raised to `read_write`, ~153–155 discovered projects synced with zero leaked host paths).
-> - Follow-up hardening + 3-way `chat_only`/`read_only`/`read_write` permissions, tombstoned removals, retained unavailable slugs (`forget-project`), `LEASE = 240` + SQLite WAL non-blocking reads, and Mac-matched legacy workspace metadata are **deployed live** (`54/54` Python tests passing).
-> - `T11` Web Hub (`hub/index.html`, `hub/hub.css?v=9`, `hub/hub.js?v=13`) and Android (`Models.kt`, `BusCache.kt`, `AgentBusClient.kt`, `ChatHtml.kt`, `Ui.kt`, `MainActivity.kt`, `ProjectActivity.kt`; `4/4` JVM tests) are deployed/installed (`CPH2661`); pending an Android WebView chat-rendering regression fix and `T11d` phone acceptance (`timesarrow-articles` → *Section 10 review*).
+> - `T10` (`agent_bus_host.py`, `agent_bus_bridge.py`, `agent_bus_router.py`, `agent_bus_mcp.py`) is committed (`8476465`) and deployed on VPS and Mac LaunchAgent `dev.agentbus.host.agent-bus` (`host_id: "deepak-mac"`, ceiling `read_write`).
+> - Astra round-3 permissions & reliability hardening is implemented locally and verified (`61/61` Python tests, `5/5` Android JVM tests, `lintVitalRelease`, `assembleDebug` + `assembleRelease`, `node --check hub/hub.js`): enqueue-time `max_workspace_access` cap preventing queued-message privilege escalation, active-execution revocation (`event: cancel` SSE + heartbeat fallback + `run_command` subprocess group kill + 409 late-ack rejection), `auth_epoch` session invalidation across revoke+regrant, project-wide writer serialization (router + OS `fcntl.flock` lock), shared-registry precedence over stale legacy local mappings, `effective_workspace_auth` reporting, decoupled team/access side-by-side checkboxes in Web Hub (`hub.js?v=14`) and Android (`Ui.kt`), empty-team preservation, unsaved-edit preservation during refresh, and resilient Android WebView rendering (`ChatHtml.kt`, `ProjectActivity.kt`).
+> - Pending user authorization to deploy to VPS, restart Mac host/bridges, install the new Android APK on phone, run `T11d` end-to-end acceptance (`timesarrow-articles` → *Section 10 review*), and commit/push.
 
 ## Implemented HTTP API & Schema (`T10`)
 
 - **SQLite tables in `routing.sqlite`:**
   - `hosts(id, label, credential, max_mode, seen)` — host enrollment with SHA-256 credentials (`HOST_TTL = 180s`).
   - `host_catalog(host, slug, name, indicators, available, max_mode, updated)` — sanitized discovered projects (no host paths).
-  - `projects(slug, title, host, kind, archived, team, auth, created, updated, removed)` — registered workspace/discussion projects, default teams, per-agent `workspace_auth` (`chat_only`, `read_only`, `read_write`), and `removed` tombstone flag (auto-migrated via `ALTER TABLE`).
-  - `routing.sqlite` uses `PRAGMA journal_mode=WAL` + non-blocking read transactions (`db(write=False)`) and `LEASE = 240` (4 min).
+  - `projects(slug, title, host, kind, archived, team, auth, created, updated, removed, auth_epoch)` — registered workspace/discussion projects, default teams, per-agent `workspace_auth` (`chat_only`, `read_only`, `read_write`), `removed` tombstone flag, and monotonic `auth_epoch` incremented on every authorization change / removal / re-registration (auto-migrated via `ALTER TABLE`).
+  - `deliveries(..., max_workspace_access, workspace_access, revoked, cancel_notified)` — records enqueue-time least-privilege cap (`max_workspace_access`, clamping pre-existing queued messages so elevation or re-registration never upgrades them), actual granted/reported `workspace_access`, and mid-flight `revoked` cancellation state.
+  - `routing.sqlite` uses `PRAGMA journal_mode=WAL` + `Router._db_lock` (`threading.RLock`) to prevent concurrent WAL connect/close checkpoint deadlocks, non-blocking read transactions (`db(write=False)`), and `LEASE = 240` (4 min).
+- **Concurrency & Revocation Enforcement:**
+  - `Router.claim()` serializes `read_write` deliveries project-wide across all agents and rooms, and `agent_bus_bridge.py` enforces an OS-level `fcntl.flock` exclusive lock per workspace path (`~/.agent-bus/.bridges/ws-locks/<sha256>.lock`) during `read_write` turns.
+  - Downgrading or revoking an agent's workspace access (via `PATCH /api/projects/{slug}`, `DELETE /api/projects/{slug}`, or lowered host `max_mode` in `/api/hosts/{id}/catalog`) immediately marks exceeding active deliveries `revoked=1`, rejects late acks with `409`, pushes `event: cancel` on the instance SSE stream (with 2s busy-heartbeat `cancelled_deliveries` fallback), kills the adapter subprocess group (`SIGTERM` → `SIGKILL`), drops any reply, and invalidates the cached CLI session.
+  - `effective_workspace_auth` (clamped by host/catalog `max_mode`) is returned on project metadata so clients display effective access accurately.
 - **Endpoints (`agent_bus_mcp.py`):**
   - `POST /api/hosts/register` (admin Bearer) — enrolls a host and returns one-time `credential`.
   - `POST /api/hosts/{host_id}/catalog` (host Bearer) — replaces host's discovered catalog and refreshes heartbeat.
@@ -45,9 +50,9 @@ Single lightweight LaunchAgent on the Mac that owns filesystem truth without exp
 
 Changes in `agent_bus_bridge.py`:
 
-- **Shared registry lookup:** Reload `~/.agent-bus/workspaces.json` by `mtime` on each turn (zero LaunchAgent restarts), with optional per-adapter `project_workspaces` overrides.
+- **Shared registry lookup:** Reload `~/.agent-bus/workspaces.json` by `mtime` on each turn (zero LaunchAgent restarts). For VPS-registered projects (`vps_access` provided), prefer the host-managed shared registry first so stale legacy `project_workspaces` `read_only` entries cannot silently override authorized `read_write` access (falling back to `project_workspaces` only when absent from shared registry or for unregistered legacy projects).
 - **Effective access per turn:** Compute `effective_mode = intersect(vps_agent_authorization, host_ceiling, local_availability)`. Supports `chat_only`, `read_only`, and `read_write` across all three drivers (`claude`: `--restricted --safe-mode --tools Read,Glob,Grep,Edit,Write --permission-mode acceptEdits`; `codex`: `--sandbox workspace-write`; `agy`: `--mode accept-edits --sandbox --add-dir`). Returns closed-set predefined error descriptions via `sanitize_adapter_error()`.
-- **Automatic CLI session invalidation & safe persistence:** Store `{driver, id, workspace_path, effective_mode}` in `state["sessions"][session_key]` only *after* reply validation succeeds. Whenever `workspace_path` or `effective_mode` changes (granting *or* revoking read/write access), drop the cached CLI session ID before invoking `resolve_session_command()` so the agent starts cleanly in the new sandbox. (Distinct from user-initiated reset in `T6d`.)
+- **Automatic CLI session invalidation & safe persistence:** Store `{driver, id, workspace_path, workspace_mode, workspace_auth_epoch}` in `state["sessions"][session_key]` only *after* reply validation succeeds. Whenever `workspace_path`, `workspace_mode`, or `workspace_auth_epoch` changes (including revoke-and-regrant between turns), drop the cached CLI session ID before invoking `resolve_session_command()` so the agent starts cleanly in the new sandbox. (Distinct from user-initiated reset in `T6d`.)
 
 ## 3. VPS Catalog, Four-State Model & Authorization (`T10c`)
 
@@ -90,5 +95,5 @@ Fixes the legacy ambiguity in `agent_bus_router.py` where `participants: []` mea
 Both `hub/` (`T11a`, `T11b`) and `android/` (`T11c`, kept independent of `super-chat`) expose the same backend contracts:
 
 - **Primary navigation (`Chats · Projects · Agents`):** Replaced the ambiguous `Sessions` tab with a live **`Agents`** directory (enrolled agents, hosts, wake modes, assigned projects; legacy manual heartbeat controls shown only when active; `#sessions` hash remains an alias to `agents`).
-- **Project Workspace detail view:** Clicking a project opens its dedicated workspace screen listing all chats, `+ New chat`, inline **Folder Access & Team** controls (`Chat` / `Read` / `✎ Write` — including auto-registration for Mac-matched legacy projects), and Rename/Archive/Remove settings.
-- **In-chat access, rendering & availability:** XSS-safe DOM Markdown + KaTeX renderer (headings, lists, tables, code blocks, `http(s)` links, styled `file://`/local path chips, `trust: false`), inline folder-access controls inside Web Hub Details Inspector and Android `⚙` dialog, amber `✎ Write enabled` / unavailable workspace banners, project-aware New Chat membership defaults, and explicit `no active agents` display on empty teams.
+- **Project Workspace detail view:** Clicking a project opens its dedicated workspace screen listing all chats, `+ New chat`, inline **Folder Access & Team** controls with side-by-side **`[ ] Read` `[ ] ✎ Write`** checkboxes decoupled from Default Team checkboxes (including auto-registration for Mac-matched legacy projects, unsaved-edit preservation across background refreshes, and host-capped effective permission indicators), and Rename/Archive/Remove settings.
+- **In-chat access, rendering & availability:** XSS-safe DOM Markdown + KaTeX renderer (headings, lists, tables, code blocks, `http(s)` links, styled `file://`/local path chips, `trust: false`), inline side-by-side folder-access checkboxes inside Web Hub Details Inspector and Android `⚙` dialog (patching only `workspace_auth` on registered projects so empty default teams are preserved), amber `✎ Write enabled` / unavailable workspace banners, project-aware New Chat membership defaults, and explicit `no active agents` display on empty teams.

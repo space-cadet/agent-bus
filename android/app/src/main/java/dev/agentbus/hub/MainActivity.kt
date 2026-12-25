@@ -51,6 +51,10 @@ class MainActivity : Activity() {
     private var activeTab = "chats"
     private var showArchivedProjects = false
     private var selectedProjectSlug: String? = null
+    private var wsDraftSlug: String? = null
+    private var wsDraftTeam: MutableSet<String>? = null
+    private var wsDraftAuth: MutableMap<String, String>? = null
+    private var wsDraftDirty = false
     private var lastSnapshot: OverviewSnapshot? = null
     private var chatEntries: List<ChatEntry> = emptyList()
     private var didInitialSync = false
@@ -171,11 +175,19 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (activeTab == "projects" && selectedProjectSlug != null) {
+            clearWorkspaceDraft()
             selectedProjectSlug = null
             renderCurrentTab()
             return
         }
         super.onBackPressed()
+    }
+
+    private fun clearWorkspaceDraft() {
+        wsDraftSlug = null
+        wsDraftTeam = null
+        wsDraftAuth = null
+        wsDraftDirty = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -402,9 +414,11 @@ class MainActivity : Activity() {
                     add(Ui.text(context, hostMeta.ifBlank { inst.instanceId }, 12f, R.color.app_dim, maxLines = 1), top = 4)
                     if (assigned.isNotEmpty()) {
                         val projStr = assigned.joinToString(", ") { p ->
-                            val m = when (p.workspaceAuth[inst.agent]) {
+                            val req = p.workspaceAuth[inst.agent] ?: "chat_only"
+                            val eff = p.effectiveAuthFor(inst.agent)
+                            val m = when (eff) {
                                 "read_write" -> "✎ Write"
-                                "read_only" -> "Read"
+                                "read_only" -> if (req == "read_write") "Read (capped)" else "Read"
                                 else -> "Chat"
                             }
                             "${p.title.ifBlank { p.slug }} ($m)"
@@ -606,7 +620,12 @@ class MainActivity : Activity() {
                 }
                 add(topRow)
                 val teamText = if (p.defaultTeam.isNotEmpty()) {
-                    "Team: " + p.defaultTeam.joinToString(", ") { a -> "$a (${accessLabel(p.workspaceAuth[a])})" }
+                    "Team: " + p.defaultTeam.joinToString(", ") { a ->
+                        val req = p.workspaceAuth[a] ?: "chat_only"
+                        val eff = p.effectiveAuthFor(a)
+                        val lbl = if (eff == "read_only" && req == "read_write") "Read (capped)" else accessLabel(eff)
+                        "$a ($lbl)"
+                    }
                 } else {
                     "$chatCount chat${if (chatCount == 1) "" else "s"} · tap to manage"
                 }
@@ -615,6 +634,7 @@ class MainActivity : Activity() {
                     if (p.unread > 0) " · ${p.unread} unread" else ""
                 add(Ui.text(context, "$foot  ·  Open workspace ›", 11.5f, R.color.app_accent), top = 6)
                 setOnClickListener {
+                    if (selectedProjectSlug != p.slug) clearWorkspaceDraft()
                     selectedProjectSlug = p.slug
                     renderCurrentTab()
                 }
@@ -628,6 +648,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(Ui.button(context, "‹ Projects") {
+                clearWorkspaceDraft()
                 selectedProjectSlug = null
                 renderCurrentTab()
             })
@@ -661,9 +682,20 @@ class MainActivity : Activity() {
             val agents = knownAgents()
             val isWs = hasMacWorkspace
             val allowWrite = isWs && hostMaxModeFor(p.host, p.maxMode) == "read_write"
-            val defaultMacAgents = agents.filter { it in setOf("claude", "codex", "neon") }.ifEmpty { agents }.toSet()
+            val useDraft = wsDraftDirty && wsDraftSlug == p.slug
             val teamChecks = mutableMapOf<String, CheckBox>()
             val accessPickers = mutableMapOf<String, Ui.AccessPicker>()
+            val unsavedLabel = Ui.text(this, if (useDraft) "Unsaved changes" else "", 11.5f, R.color.app_amber, bold = true)
+
+            fun captureDraft() {
+                wsDraftSlug = p.slug
+                wsDraftTeam = agents.filter { teamChecks[it]?.isChecked == true }.toMutableSet()
+                wsDraftAuth = if (isWs) {
+                    agents.associateWith { a -> accessPickers[a]?.mode ?: "chat_only" }.toMutableMap()
+                } else mutableMapOf()
+                wsDraftDirty = true
+                unsavedLabel.text = "Unsaved changes"
+            }
 
             val teamCard = Ui.card(this).apply {
                 add(Ui.text(context, "Folder Access & Team", 14f, bold = true))
@@ -672,9 +704,9 @@ class MainActivity : Activity() {
                         context,
                         when {
                             !p.registered && isWs ->
-                                "Choose each agent’s folder access (Chat / Read / ✎ Write) and tap Save to link this project to Mac (${p.host})."
+                                "Team membership and folder permissions are separate. Check only what you want, then tap Save."
                             isWs ->
-                                "Tap Chat, Read, or ✎ Write per agent. Changing permissions resets that agent’s CLI session."
+                                "Team membership and Read / ✎ Write access are independent. Revoking access cancels active turns."
                             else ->
                                 "Discussion-only project (no local folder access)."
                         },
@@ -683,16 +715,29 @@ class MainActivity : Activity() {
                     ),
                     top = 3,
                 )
+                val colHead = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(Ui.text(context, "DEFAULT TEAM", 10.5f, R.color.app_dim, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    if (isWs) addView(Ui.text(context, "FOLDER ACCESS", 10.5f, R.color.app_dim, bold = true))
+                }
+                add(colHead, top = 8)
                 for (a in agents) {
                     val row = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                     }
-                    val initChecked = if (p.registered) a in p.defaultTeam else a in defaultMacAgents
-                    val initMode = if (p.registered) {
-                        p.workspaceAuth[a] ?: "chat_only"
-                    } else if (initChecked) {
-                        "read_only"
+                    val initChecked = if (useDraft) {
+                        a in wsDraftTeam.orEmpty()
+                    } else if (p.registered) {
+                        a in p.defaultTeam
+                    } else {
+                        false
+                    }
+                    val initMode = if (useDraft) {
+                        wsDraftAuth?.get(a) ?: "chat_only"
+                    } else if (p.registered) {
+                        p.effectiveAuthFor(a)
                     } else {
                         "chat_only"
                     }
@@ -700,21 +745,22 @@ class MainActivity : Activity() {
                         text = a
                         setTextColor(context.getColor(R.color.app_text))
                         isChecked = initChecked
+                        setOnCheckedChangeListener { _, _ -> captureDraft() }
                     }
                     teamChecks[a] = cb
                     row.addView(cb, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                     if (isWs) {
-                        val picker = Ui.accessPicker(context, initMode, allowWrite) { chosen ->
-                            if (chosen != "chat_only" && !cb.isChecked) cb.isChecked = true
-                        }
-                        cb.setOnCheckedChangeListener { _, checked ->
-                            if (checked && picker.mode == "chat_only") picker.setMode("read_only")
-                            if (!checked) picker.setMode("chat_only")
+                        val picker = Ui.accessPicker(context, initMode, allowWrite) {
+                            captureDraft()
                         }
                         accessPickers[a] = picker
                         row.addView(picker.view, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                     }
-                    add(row, top = 6)
+                    add(row, top = 4)
+                }
+                val actionRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
                 val saveBtn = Ui.button(
                     context,
@@ -737,6 +783,7 @@ class MainActivity : Activity() {
                         }
                         runOnUiThread {
                             res.onSuccess {
+                                clearWorkspaceDraft()
                                 Toast.makeText(this@MainActivity, "Folder permissions saved", Toast.LENGTH_SHORT).show()
                                 syncAndRender()
                             }.onFailure {
@@ -745,7 +792,12 @@ class MainActivity : Activity() {
                         }
                     }.start()
                 }
-                add(saveBtn, top = 10)
+                actionRow.addView(saveBtn)
+                actionRow.addView(
+                    unsavedLabel,
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = Ui.dp(context, 10) },
+                )
+                add(actionRow, top = 10)
             }
             listBox.add(teamCard, top = 10)
         } else {
@@ -910,20 +962,14 @@ class MainActivity : Activity() {
         val titleIn = EditText(this).apply { setText(d.name); hint = "Display title" }
         box.addView(Ui.text(this, "Display title", 12f, R.color.app_dim))
         box.addView(titleIn)
-        box.addView(Ui.text(this, "Default team & folder access (defaults to Read)", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 4) })
+        box.addView(Ui.text(this, "Default team & folder access (separate checkboxes)", 12f, R.color.app_dim).apply { setPadding(0, pad / 2, 0, 4) })
 
         val teamChecks = mutableMapOf<String, CheckBox>()
         val accessPickers = mutableMapOf<String, Ui.AccessPicker>()
         for (a in agents) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val cb = CheckBox(this).apply { text = a; isChecked = a in defaultSelected }
-            val picker = Ui.accessPicker(this, if (a in defaultSelected) "read_only" else "chat_only", allowWrite) { chosen ->
-                if (chosen != "chat_only" && !cb.isChecked) cb.isChecked = true
-            }
-            cb.setOnCheckedChangeListener { _, checked ->
-                if (checked && picker.mode == "chat_only") picker.setMode("read_only")
-                if (!checked) picker.setMode("chat_only")
-            }
+            val picker = Ui.accessPicker(this, "chat_only", allowWrite)
             teamChecks[a] = cb
             accessPickers[a] = picker
             row.addView(cb, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -1012,13 +1058,7 @@ class MainActivity : Activity() {
             teamChecks[a] = cb
             row.addView(cb, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             if (isWs) {
-                val picker = Ui.accessPicker(this, p.workspaceAuth[a] ?: "chat_only", allowWrite) { chosen ->
-                    if (chosen != "chat_only" && !cb.isChecked) cb.isChecked = true
-                }
-                cb.setOnCheckedChangeListener { _, checked ->
-                    if (checked && picker.mode == "chat_only") picker.setMode("read_only")
-                    if (!checked) picker.setMode("chat_only")
-                }
+                val picker = Ui.accessPicker(this, p.effectiveAuthFor(a), allowWrite)
                 accessPickers[a] = picker
                 row.addView(picker.view)
             }
@@ -1054,6 +1094,7 @@ class MainActivity : Activity() {
                             val res = AgentBusClient.unregisterProject(applicationContext, p.slug)
                             runOnUiThread {
                                 res.onSuccess {
+                                    clearWorkspaceDraft()
                                     selectedProjectSlug = null
                                     Toast.makeText(this, "Removed from Hub", Toast.LENGTH_SHORT).show()
                                     syncAndRender()

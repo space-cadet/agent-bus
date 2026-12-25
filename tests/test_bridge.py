@@ -773,3 +773,193 @@ class BridgeHandleTests(unittest.TestCase):
             out = listener.run_command(cmd, "", 5, cwd=stable)
             self.assertEqual(Path(out).resolve(), stable.resolve())
             self.assertTrue(stable.is_dir())
+
+    def test_registered_project_prefers_shared_registry_over_stale_legacy_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            cfg = {"project_workspaces": {"lab": {"path": str(repo), "mode": "read_only"}}}
+            shared = {
+                "max_mode": "read_write",
+                "projects": {"lab": {"path": str(repo), "available": True, "max_mode": "read_write"}},
+            }
+            # VPS-registered read_write must not be silently downgraded by a stale legacy local mapping
+            ws = bridge.resolve_workspace(cfg, "lab", vps_access="read_write", shared_registry=shared)
+            self.assertEqual(ws, {"path": str(repo), "mode": "read_write", "source": "shared"})
+            # Unregistered legacy call still uses local mapping
+            ws_legacy = bridge.resolve_workspace(cfg, "lab", vps_access=None, shared_registry=shared)
+            self.assertEqual(ws_legacy, {"path": str(repo), "mode": "read_only", "source": "local"})
+
+    def test_revoke_and_regrant_between_turns_invalidates_session_via_auth_epoch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "Lab"
+            repo.mkdir()
+            ws_file = root / "workspaces.json"
+            ws_file.write_text(json.dumps({
+                "version": 1,
+                "host_id": "mac1",
+                "max_mode": "read_write",
+                "projects": {"lab": {"path": str(repo), "available": True, "max_mode": "read_write"}},
+            }))
+            cfg = {
+                "mode": "reply",
+                "session_driver": "codex",
+                "workspaces_file": str(ws_file),
+                "senders": ["deepak", "codex"],
+                "command": ["codex", "exec", "--sandbox", "read-only", "-"],
+                "registration": {
+                    "agent": "codex",
+                    "instance_id": "codex@mac:room1",
+                    "conversations": [],
+                    "project_defaults": {"*": "codex-ephemeral"},
+                },
+            }
+            b, bus, _ = self._make_bridge(tmp, cfg, [make_msg(1, "deepak", "codex", "turn 1")])
+            calls = []
+
+            def fake_run(argv, prompt, timeout, cwd=None):
+                calls.append(argv)
+                sid = f"codex-thr-{len(calls)}"
+                return "\n".join([
+                    json.dumps({"type": "thread.started", "thread_id": sid}),
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": f"ok {len(calls)}"}}),
+                ])
+
+            def ev(did, mid, epoch):
+                e = self._event(did, mid, agent="codex", target="codex-ephemeral", room="r1")
+                e["project"] = "lab"
+                e["workspace_access"] = "read_write"
+                e["workspace_auth_epoch"] = epoch
+                return e
+
+            with patch.object(bridge, "run_command", side_effect=fake_run):
+                self.assertTrue(b.handle(ev("d1", 1, epoch=1)))
+                self.assertEqual(b.state["sessions"]["lab/r1"]["id"], "codex-thr-1")
+                self.assertEqual(b.state["sessions"]["lab/r1"]["workspace_auth_epoch"], 1)
+
+                # Same epoch -> resumes codex-thr-1
+                bus.rows.append(make_msg(2, "deepak", "codex", "turn 2"))
+                self.assertTrue(b.handle(ev("d2", 2, epoch=1)))
+                self.assertIn("resume", calls[1])
+
+                # Revoked (epoch 2) and regranted (epoch 3) between turns -> MUST start fresh session
+                bus.rows.append(make_msg(3, "deepak", "codex", "turn 3"))
+                self.assertTrue(b.handle(ev("d3", 3, epoch=3)))
+                self.assertNotIn("resume", calls[2])
+                self.assertEqual(b.state["sessions"]["lab/r1"]["id"], "codex-thr-3")
+                self.assertEqual(b.state["sessions"]["lab/r1"]["workspace_auth_epoch"], 3)
+
+    def test_active_subprocess_killed_on_revocation_cancellation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "DisposableRepo"
+            repo.mkdir()
+            marker_file = repo / "should_not_exist.txt"
+            ws_file = root / "workspaces.json"
+            ws_file.write_text(json.dumps({
+                "version": 1,
+                "host_id": "mac1",
+                "max_mode": "read_write",
+                "projects": {"lab": {"path": str(repo), "available": True, "max_mode": "read_write"}},
+            }))
+            script = (
+                "import pathlib, time; "
+                "time.sleep(2.5); "
+                f"pathlib.Path({str(marker_file)!r}).write_text('written'); "
+                "print('done')"
+            )
+            cfg = {
+                "mode": "reply",
+                "workspaces_file": str(ws_file),
+                "senders": ["deepak", "claude"],
+                "command": [sys.executable, "-c", script],
+                "timeout": 10,
+                "registration": {
+                    "agent": "claude",
+                    "instance_id": "claude@mac:room1",
+                    "conversations": [],
+                    "project_defaults": {"*": "claude-ephemeral"},
+                },
+            }
+            b, bus, acks = self._make_bridge(tmp, cfg, [make_msg(1, "deepak", "claude", "write file")])
+            b.state["sessions"] = {"lab/r1": {"driver": "claude", "id": "old-sid", "workspace_path": str(repo), "workspace_mode": "read_write", "workspace_auth_epoch": 1}}
+            ev = self._event(77, 1, agent="claude", target="claude-ephemeral", room="r1")
+            ev["project"] = "lab"
+            ev["workspace_access"] = "read_write"
+            ev["workspace_auth_epoch"] = 1
+
+            def cancel_soon():
+                time.sleep(0.25)
+                b._cancel_delivery(77)
+
+            t = threading.Thread(target=cancel_soon, daemon=True)
+            t.start()
+            t0 = time.monotonic()
+            res = b.handle(ev)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(res)
+            self.assertLess(elapsed, 2.0)
+            self.assertFalse(marker_file.exists())
+            self.assertEqual(bus.posts, [])
+            self.assertNotIn("lab/r1", b.state.get("sessions", {}))
+            self.assertTrue(any(a[1].get("error") == "Workspace access revoked" for a in acks))
+
+    def test_disposable_repo_concurrent_writers_serialized_by_os_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "DisposableRepo"
+            repo.mkdir()
+            counter_file = repo / "counter.txt"
+            counter_file.write_text("0")
+            ws_file = root / "workspaces.json"
+            ws_file.write_text(json.dumps({
+                "version": 1,
+                "host_id": "mac1",
+                "max_mode": "read_write",
+                "projects": {"lab": {"path": str(repo), "available": True, "max_mode": "read_write"}},
+            }))
+            # Non-atomic read -> sleep -> write that would lose an update if two writers overlap
+            writer_script = (
+                "import pathlib, time; "
+                f"p = pathlib.Path({str(counter_file)!r}); "
+                "n = int(p.read_text().strip()); "
+                "time.sleep(0.15); "
+                "p.write_text(str(n + 1)); "
+                "print(f'incremented to {n + 1}')"
+            )
+
+            def make_worker(agent_name):
+                cfg = {
+                    "mode": "reply",
+                    "workspaces_file": str(ws_file),
+                    "senders": ["deepak", agent_name],
+                    "command": [sys.executable, "-c", writer_script],
+                    "timeout": 10,
+                    "registration": {
+                        "agent": agent_name,
+                        "instance_id": f"{agent_name}@mac:room1",
+                        "conversations": [],
+                        "project_defaults": {"*": f"{agent_name}-ephemeral"},
+                    },
+                }
+                return self._make_bridge(tmp, cfg, [make_msg(1, "deepak", agent_name, "increment")])
+
+            b1, bus1, _ = make_worker("claude")
+            b2, bus2, _ = make_worker("codex")
+            ev1 = self._event(101, 1, agent="claude", target="claude-ephemeral", room="r1")
+            ev1.update(project="lab", workspace_access="read_write", workspace_auth_epoch=1)
+            ev2 = self._event(102, 1, agent="codex", target="codex-ephemeral", room="r2")
+            ev2.update(project="lab", workspace_access="read_write", workspace_auth_epoch=1)
+
+            results = []
+            t1 = threading.Thread(target=lambda: results.append(b1.handle(ev1)))
+            t2 = threading.Thread(target=lambda: results.append(b2.handle(ev2)))
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+            self.assertEqual(results, [True, True])
+            self.assertEqual(counter_file.read_text().strip(), "2")
+            self.assertEqual(len(bus1.posts), 1)
+            self.assertEqual(len(bus2.posts), 1)

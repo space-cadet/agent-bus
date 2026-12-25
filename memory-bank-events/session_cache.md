@@ -2,36 +2,29 @@
 
 # Session Cache
 
-- **Events Applied**: 121
+- **Events Applied**: 125
 - **Tasks Tracked**: 11
-- **Edits Recorded**: 23
+- **Edits Recorded**: 25
 - **Unresolved Conflicts**: 0
 - **Latest Session File**: [sessions/2026-12-25-evening.md](sessions/2026-12-25-evening.md)
 - **Current Focus Task**: T11
-- **Latest Activity**: 2026-12-25 17:38:10 GMT+5:30 [T11] — Fixed single-line display-math hang and added file:// / local-path Markdown file chips in ChatHtml.kt and hub.js; exposed Mac-discovered workspace metadata for unregistered legacy projects in /api/overview and /board; added 1-tap [Chat | Read | Write] Ui.AccessPicker in Android Project Workspace and in-chat settings dialog plus Web Hub Project Workspace and chat Inspector parity; updated all 5 knowledge-layer docs. 54/54 Python tests and 4/4 Android JVM tests passing; VPS (hub.js?v=13) and Android APK deployed.
+- **Latest Activity**: 2026-12-25 19:15:59 GMT+5:30 [T5] — Emmy recorded Deepak’s requested room-aware adapter and agent-native public onboarding handoff for Neon; live membership and project authorization verified, no code changes or deployment.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-25 17:38:10 GMT+5:30
-- **Summary**: T9 (23a418e) and T10 (8476465) complete. T11 Web Hub (hub.js?v=13) and Android Release 1 UI, 3-way Chat/Read/Write folder permissions (including Mac-matched legacy projects), Markdown/KaTeX + file chips, and knowledge docs are updated and deployed live. Open blocker: Android chat messages stopped rendering again after the latest APK install.
+- **Recorded**: 2026-12-25 18:13:30 GMT+5:30
+- **Summary**: All Astra round-3 P0/P1 findings, Android chat WebView rendering resilience, and side-by-side Read/Write checkbox UI are implemented and verified locally (61/61 Python tests, 5/5 Android JVM tests, assembleDebug + assembleRelease passing, hub.js?v=14 syntax OK). Ready for user authorization to deploy to VPS, restart Mac adapters, install APK on CPH2661, run TimesArrow E2E acceptance, and commit.
 
 ### Next
 
-- Debug and fix Android chat message rendering regression in ChatHtml.kt (INLINE_RE / WebView JS errors) and ProjectActivity.kt / BusCache.kt.
-- Verify Markdown, file chips, Project Workspace, Agents tab, and 1-tap Chat/Read/Write permissions on phone, then complete T11d acceptance test (timesarrow-articles -> Section 10 review).
-- Build assembleRelease, mark T11 completed, and commit once authorized.
-
-### Open Questions
-
-- Why did Android chat messages stop showing after the latest ChatHtml.kt / BusCache.kt / ProjectActivity.kt build?
+- Deploy backend + Web Hub (hub.js?v=14) to VPS and restart local Mac bridges upon user authorization.
+- Install updated Android APK on CPH2661 (192.168.0.9:42337) and verify chat rendering + side-by-side Read/Write checkboxes.
+- Complete T11d TimesArrow end-to-end acceptance test, commit/push, and close T11.
 
 ### References
 
 - `memory-bank/implementation-details/host-workspace-and-teams.md`
 - `memory-bank/implementation-details/android-hub-and-pairing.md`
-- `memory-bank/implementation-details/remote-workspace-roadmap.md`
-- `memory-bank/systemPatterns.md`
-- `memory-bank/techContext.md`
 
 ## Active Tasks
 

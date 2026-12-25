@@ -950,3 +950,209 @@ class TestRouting(unittest.TestCase):
         self.assertFalse(pm["registered"])
         self.assertEqual(pm["host"], "mac1")
         self.assertEqual(pm["max_mode"], "read_write")
+
+    def test_queued_messages_cannot_acquire_elevated_permissions(self):
+        h_key = self.req("hosts/register", {"host_id": "mac1", "label": "Mac", "max_mode": "read_write"})["credential"]
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_write",
+                "projects": [
+                    {"slug": "esc-lab", "name": "Esc Lab", "available": True, "max_mode": "read_write", "indicators": {"has_git": True}},
+                    {"slug": "leg-lab", "name": "Leg Lab", "available": True, "max_mode": "read_write", "indicators": {"has_git": True}},
+                ],
+            },
+            h_key,
+        )
+        w_key = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="codex-esc", agent="codex", host="mac1", projects=["*"], conversations=[], project_defaults={"*": "ce"}),
+        )["credential"]
+
+        # Case A: Message queued while chat_only, then elevated via PATCH to read_write -> still chat_only
+        self.req(
+            "projects/register",
+            {"kind": "workspace", "slug": "esc-lab", "host": "mac1", "default_team": ["codex"], "workspace_auth": {"codex": "chat_only"}},
+        )
+        t = self.req("projects/esc-lab/threads", {"title": "Esc"})
+        self.req("instances/codex-esc/heartbeat", {"state": "offline"}, w_key)
+        self.req("projects/esc-lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "codex", "subject": "old", "body": "old chat-only"})
+        self.req("projects/esc-lab", {"workspace_auth": {"codex": "read_write"}}, method="PATCH")
+        self.req("instances/codex-esc/heartbeat", {"state": "idle"}, w_key)
+        ev_old = self.router.claim("codex-esc")
+        self.assertIsNotNone(ev_old)
+        self.assertEqual(ev_old["workspace_access"], "chat_only")
+        self.router.ack(ev_old["delivery_id"], w_key, {"lease_id": ev_old["lease_id"], "state": "failed"})
+
+        # New message sent AFTER elevation gets read_write
+        self.req("projects/esc-lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "codex", "subject": "new", "body": "new rw"})
+        ev_new = self.router.claim("codex-esc")
+        self.assertEqual(ev_new["workspace_access"], "read_write")
+        self.router.ack(ev_new["delivery_id"], w_key, {"lease_id": ev_new["lease_id"], "state": "failed"})
+
+        # Case B: Message queued while read_write, then project unregistered & re-registered with read_write -> clamped to chat_only
+        self.req("instances/codex-esc/heartbeat", {"state": "offline"}, w_key)
+        self.req("projects/esc-lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "codex", "subject": "pre-rm", "body": "pre remove"})
+        self.req("projects/esc-lab", method="DELETE")
+        self.req(
+            "projects/register",
+            {"kind": "workspace", "slug": "esc-lab", "host": "mac1", "default_team": ["codex"], "workspace_auth": {"codex": "read_write"}},
+        )
+        self.req("instances/codex-esc/heartbeat", {"state": "idle"}, w_key)
+        ev_rereg = self.router.claim("codex-esc")
+        self.assertIsNotNone(ev_rereg)
+        self.assertEqual(ev_rereg["workspace_access"], "chat_only")
+        self.router.ack(ev_rereg["delivery_id"], w_key, {"lease_id": ev_rereg["lease_id"], "state": "failed"})
+
+        # Case C: Message queued while read_write, revoked to chat_only, then regranted read_write before claim -> chat_only
+        self.req("instances/codex-esc/heartbeat", {"state": "offline"}, w_key)
+        self.req("projects/esc-lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "codex", "subject": "rev-re", "body": "revoked while queued"})
+        self.req("projects/esc-lab", {"workspace_auth": {"codex": "chat_only"}}, method="PATCH")
+        self.req("projects/esc-lab", {"workspace_auth": {"codex": "read_write"}}, method="PATCH")
+        self.req("instances/codex-esc/heartbeat", {"state": "idle"}, w_key)
+        ev_rr = self.router.claim("codex-esc")
+        self.assertIsNotNone(ev_rr)
+        self.assertEqual(ev_rr["workspace_access"], "chat_only")
+        self.router.ack(ev_rr["delivery_id"], w_key, {"lease_id": ev_rr["lease_id"], "state": "failed"})
+
+        # Case D: Unregistered legacy project queues message, then registers with read_write -> clamped to chat_only
+        self.req("projects/leg-lab/threads/r1/policy", {"autonomy": "auto", "participants": ["codex"]}, method="PATCH")
+        self.req("instances/codex-esc/heartbeat", {"state": "offline"}, w_key)
+        self.req("projects/leg-lab/messages", {"thread_id": "r1", "agent": "deepak", "to": "codex", "subject": "leg", "body": "legacy queued"})
+        self.req(
+            "projects/register",
+            {"kind": "workspace", "slug": "leg-lab", "host": "mac1", "default_team": ["codex"], "workspace_auth": {"codex": "read_write"}},
+        )
+        self.req("instances/codex-esc/heartbeat", {"state": "idle"}, w_key)
+        ev_leg = self.router.claim("codex-esc")
+        self.assertIsNotNone(ev_leg)
+        self.assertEqual(ev_leg["workspace_access"], "chat_only")
+
+    def test_revoke_cancels_active_delivery_bumps_epoch_and_preserves_empty_team(self):
+        h_key = self.req("hosts/register", {"host_id": "mac1", "label": "Mac", "max_mode": "read_write"})["credential"]
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_write",
+                "projects": [
+                    {"slug": "rev-lab", "name": "Rev Lab", "available": True, "max_mode": "read_write", "indicators": {"has_git": True}}
+                ],
+            },
+            h_key,
+        )
+        w_key = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="claude-rev", agent="claude", host="mac1", projects=["*"], conversations=[], project_defaults={"*": "cr"}),
+        )["credential"]
+        self.req("instances/claude-rev/heartbeat", {"state": "idle"}, w_key)
+
+        # Register with intentionally EMPTY default_team, then PATCH ONLY workspace_auth
+        reg = self.req(
+            "projects/register",
+            {"kind": "workspace", "slug": "rev-lab", "host": "mac1", "default_team": [], "workspace_auth": {}},
+        )
+        self.assertEqual(reg["default_team"], [])
+        self.assertEqual(reg["auth_epoch"], 1)
+
+        patched = self.req("projects/rev-lab", {"workspace_auth": {"claude": "read_write"}}, method="PATCH")
+        self.assertEqual(patched["default_team"], [])
+        self.assertEqual(patched["auth_epoch"], 2)
+
+        # Custom room invites claude even though project default_team is empty
+        t = self.req("projects/rev-lab/threads", {"title": "Active", "membership": "custom", "participants": ["claude"]})
+        mid = self.req("projects/rev-lab/messages", {"thread_id": t["thread_id"], "agent": "deepak", "to": "claude", "subject": "go", "body": "edit"})["id"]
+        ev = self.router.claim("claude-rev")
+        self.assertEqual(ev["workspace_access"], "read_write")
+        self.assertEqual(ev["workspace_auth_epoch"], 2)
+        self.router.ack(ev["delivery_id"], w_key, {"lease_id": ev["lease_id"], "state": "processing"})
+
+        # Revoke write access mid-flight -> active delivery cancelled, heartbeat & SSE notified, late ack rejected
+        rev = self.req("projects/rev-lab", {"workspace_auth": {"claude": "read_only"}}, method="PATCH")
+        self.assertEqual(rev["auth_epoch"], 3)
+        cancels = self.router.pop_cancellations("claude-rev")
+        self.assertEqual([c["delivery_id"] for c in cancels], [ev["delivery_id"]])
+
+        hb = self.req("instances/claude-rev/heartbeat", {"state": "busy", "active_deliveries": [ev["delivery_id"]]}, w_key)
+        self.assertEqual([c["delivery_id"] for c in hb.get("cancelled_deliveries", [])], [ev["delivery_id"]])
+
+        reply_id = self.req(
+            "projects/rev-lab/messages",
+            {"thread_id": t["thread_id"], "agent": "claude", "to": "deepak", "kind": "result", "subject": "late", "body": "late", "refs": [f"a2a:reply:{mid}"]},
+        )["id"]
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req(
+                f"deliveries/{ev['delivery_id']}/ack",
+                {"lease_id": ev["lease_id"], "state": "replied", "reply_message_id": reply_id},
+                w_key,
+            )
+        self.assertEqual(err.exception.code, 409)
+
+        # Regrant read_write -> epoch increments again (3 -> 4), forcing session reset
+        regrant = self.req("projects/rev-lab", {"workspace_auth": {"claude": "read_write"}}, method="PATCH")
+        self.assertEqual(regrant["auth_epoch"], 4)
+
+        # Lower host ceiling to read_only -> effective_workspace_auth reports read_only accurately, and title PATCH still works
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_only",
+                "projects": [
+                    {"slug": "rev-lab", "name": "Rev Lab", "available": True, "max_mode": "read_only", "indicators": {"has_git": True}}
+                ],
+            },
+            h_key,
+        )
+        renamed = self.req("projects/rev-lab", {"title": "Rev Lab Renamed"}, method="PATCH")
+        self.assertEqual(renamed["title"], "Rev Lab Renamed")
+        self.assertEqual(renamed["effective_workspace_auth"]["claude"], "read_only")
+
+    def test_concurrent_writers_serialized_project_wide(self):
+        h_key = self.req("hosts/register", {"host_id": "mac1", "label": "Mac", "max_mode": "read_write"})["credential"]
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "max_mode": "read_write",
+                "projects": [
+                    {"slug": "conc-lab", "name": "Conc Lab", "available": True, "max_mode": "read_write", "indicators": {"has_git": True}}
+                ],
+            },
+            h_key,
+        )
+        k_claude = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="claude-c", agent="claude", host="mac1", projects=["*"], conversations=[], project_defaults={"*": "cc"}),
+        )["credential"]
+        k_codex = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="codex-c", agent="codex", host="mac1", projects=["*"], conversations=[], project_defaults={"*": "cx"}),
+        )["credential"]
+        self.req("instances/claude-c/heartbeat", {"state": "idle"}, k_claude)
+        self.req("instances/codex-c/heartbeat", {"state": "idle"}, k_codex)
+
+        self.req(
+            "projects/register",
+            {
+                "kind": "workspace",
+                "slug": "conc-lab",
+                "host": "mac1",
+                "default_team": ["claude", "codex"],
+                "workspace_auth": {"claude": "read_write", "codex": "read_write"},
+            },
+        )
+        t1 = self.req("projects/conc-lab/threads", {"title": "Room 1"})
+        t2 = self.req("projects/conc-lab/threads", {"title": "Room 2"})
+        self.req("projects/conc-lab/messages", {"thread_id": t1["thread_id"], "agent": "deepak", "to": "claude", "subject": "w1", "body": "write 1"})
+        self.req("projects/conc-lab/messages", {"thread_id": t2["thread_id"], "agent": "deepak", "to": "codex", "subject": "w2", "body": "write 2"})
+
+        ev1 = self.router.claim("claude-c")
+        self.assertIsNotNone(ev1)
+        self.assertEqual(ev1["workspace_access"], "read_write")
+
+        # While claude holds a read_write lease on conc-lab, codex cannot claim read_write even in a different room
+        self.assertIsNone(self.router.claim("codex-c"))
+
+        # Once claude finishes, codex can immediately claim its read_write turn
+        self.router.ack(ev1["delivery_id"], k_claude, {"lease_id": ev1["lease_id"], "state": "failed"})
+        ev2 = self.router.claim("codex-c")
+        self.assertIsNotNone(ev2)
+        self.assertEqual(ev2["workspace_access"], "read_write")

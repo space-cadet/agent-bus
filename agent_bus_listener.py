@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 
@@ -21,6 +22,10 @@ class BudgetExhausted(RuntimeError):
     pass
 
 
+class ExecutionCancelledError(RuntimeError):
+    """Raised when an active adapter subprocess is cancelled (e.g., workspace access revoked)."""
+
+
 def save(path, state):
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
         json.dump(state, f)
@@ -29,7 +34,7 @@ def save(path, state):
     os.replace(f.name, path)
 
 
-def run_command(argv, prompt, timeout, cwd=None):
+def run_command(argv, prompt, timeout, cwd=None, cancel_event=None):
     # Never put message text in a command line. A target may be a CLI or a GUI integration.
     env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_BUS_")}
     if cwd is not None:
@@ -43,12 +48,64 @@ def run_command(argv, prompt, timeout, cwd=None):
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, start_new_session=True)
         try:
-            out, err = p.communicate(prompt, timeout=timeout)
+            if cancel_event is None:
+                out, err = p.communicate(prompt, timeout=timeout)
+            else:
+                out_chunks, err_chunks = [], []
+
+                def _feed_stdin():
+                    try:
+                        if prompt:
+                            p.stdin.write(prompt)
+                        p.stdin.close()
+                    except OSError:
+                        pass
+
+                def _drain(stream, sink):
+                    try:
+                        sink.append(stream.read())
+                    except OSError:
+                        pass
+
+                t_in = threading.Thread(target=_feed_stdin, daemon=True)
+                t_out = threading.Thread(target=_drain, args=(p.stdout, out_chunks), daemon=True)
+                t_err = threading.Thread(target=_drain, args=(p.stderr, err_chunks), daemon=True)
+                t_in.start()
+                t_out.start()
+                t_err.start()
+                deadline = time.monotonic() + timeout
+                while p.poll() is None:
+                    if cancel_event.is_set():
+                        with contextlib.suppress(OSError):
+                            os.killpg(p.pid, signal.SIGTERM)
+                        try:
+                            p.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            with contextlib.suppress(OSError):
+                                os.killpg(p.pid, signal.SIGKILL)
+                            p.wait()
+                        raise ExecutionCancelledError("Workspace access revoked")
+                    if time.monotonic() >= deadline:
+                        with contextlib.suppress(OSError):
+                            os.killpg(p.pid, signal.SIGKILL)
+                        p.wait()
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    cancel_event.wait(0.1)
+                t_out.join(timeout=2)
+                t_err.join(timeout=2)
+                out = "".join(out_chunks)
+                err = "".join(err_chunks)
         except BaseException:
             if p.poll() is None:
-                os.killpg(p.pid, signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    os.killpg(p.pid, signal.SIGKILL)
             p.wait()
             raise
+        finally:
+            for stream in (p.stdin, p.stdout, p.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
     if p.returncode:
         combined = (out + "\n" + err).lower()
         auth_markers = (

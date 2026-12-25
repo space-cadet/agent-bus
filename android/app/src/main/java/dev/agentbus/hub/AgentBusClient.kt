@@ -311,6 +311,31 @@ object AgentBusClient {
         }
     }
 
+    fun updateProjectWorkspaceAuth(
+        ctx: Context,
+        slug: String,
+        workspaceAuth: Map<String, String>,
+    ): Result<ProjectSummary> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        val enc = URLEncoder.encode(slug, "UTF-8")
+        val authObj = JSONObject()
+        for ((k, v) in workspaceAuth) authObj.put(k, v)
+        val body = JSONObject().put("workspace_auth", authObj)
+        return try {
+            val (status, text) = request("PATCH", "$server/api/projects/$enc", body.toString(), token)
+            val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+            if (status !in 200..299) {
+                Result.failure(IOException(json.optString("error").ifBlank { "HTTP $status" }))
+            } else {
+                Result.success(BusCache.parseProjectSummary(json))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun unregisterProject(ctx: Context, slug: String): Result<Unit> {
         val st = state(ctx)
         val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))

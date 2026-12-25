@@ -13,12 +13,16 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.AdapterView
@@ -33,6 +37,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 class ProjectActivity : Activity() {
     private lateinit var project: String
@@ -42,6 +47,9 @@ class ProjectActivity : Activity() {
     private var pendingScroll = true
     private var pendingScrollAuto = false
     private var lastRenderFingerprint = ""
+    @Volatile
+    private var pendingPayloadJson = "[]"
+    private var renderRetryScheduled = false
     private var loadInFlight = false
     private val pollHandler = Handler(Looper.getMainLooper())
     private val pollIntervalMs = 4000L
@@ -126,10 +134,29 @@ class ProjectActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = false
             addJavascriptInterface(Bridge(), "AndroidBridge")
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                    val loc = "${cm.sourceId()}:${cm.lineNumber()}"
+                    when (cm.messageLevel()) {
+                        ConsoleMessage.MessageLevel.ERROR -> Log.e("AgentBusWebView", "[JS ERROR] ${cm.message()} ($loc)")
+                        ConsoleMessage.MessageLevel.WARNING -> Log.w("AgentBusWebView", "[JS WARN] ${cm.message()} ($loc)")
+                        else -> Log.d("AgentBusWebView", "[JS] ${cm.message()} ($loc)")
+                    }
+                    return true
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     pageReady = true
-                    renderMessages(scrollBottom = true)
+                    renderMessages(scrollBottom = pendingScroll, autoScroll = pendingScrollAuto)
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    Log.e("AgentBusWebView", "WebView render process gone (didCrash=${detail?.didCrash()}); reloading")
+                    pageReady = false
+                    lastRenderFingerprint = ""
+                    view?.loadDataWithBaseURL("https://quantumofgravity.com/", ChatHtml.TEMPLATE, "text/html", "UTF-8", null)
+                    return true
                 }
             }
         }
@@ -284,6 +311,30 @@ class ProjectActivity : Activity() {
 
     private inner class Bridge {
         @JavascriptInterface
+        fun onPageReady() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                pageReady = true
+                lastRenderFingerprint = ""
+                renderMessages(scrollBottom = pendingScroll, autoScroll = pendingScrollAuto)
+            }
+        }
+
+        @JavascriptInterface
+        fun getMessagesJson(): String = pendingPayloadJson
+
+        @JavascriptInterface
+        fun onJsError(message: String) {
+            Log.e("AgentBusWebView", "ChatHtml JS error: $message")
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (lastRenderFingerprint.isEmpty()) {
+                    Toast.makeText(this@ProjectActivity, "Chat render warning: ${message.take(120)}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun onReply(id: Int, from: String, subject: String) {
             runOnUiThread {
                 replySubject = if (subject.isBlank()) "" else if (subject.startsWith("Re:")) subject else "Re: $subject"
@@ -392,7 +443,8 @@ class ProjectActivity : Activity() {
         val b = board ?: return
         val meta = b.projectMeta
         val writers = if (meta != null && meta.kind == "workspace" && meta.available) {
-            meta.workspaceAuth.filterValues { it == "read_write" }.keys.sorted()
+            val eff = if (meta.effectiveWorkspaceAuth.isNotEmpty()) meta.effectiveWorkspaceAuth else meta.workspaceAuth
+            eff.filterValues { it == "read_write" }.keys.sorted()
         } else emptyList()
         if (meta != null && meta.kind == "workspace" && !meta.available) {
             wsBanner.text = if (!meta.hostOnline) {
@@ -429,7 +481,6 @@ class ProjectActivity : Activity() {
             }
         }
         if (fingerprint == lastRenderFingerprint && !scrollBottom) return
-        lastRenderFingerprint = fingerprint
 
         val arr = JSONArray()
         for (m in threadMsgs) {
@@ -458,13 +509,51 @@ class ProjectActivity : Activity() {
                 }
             })
         }
+        pendingPayloadJson = arr.toString()
+        val expectedCount = threadMsgs.size
         val mode = when {
             scrollBottom -> "true"
             autoScroll -> "'auto'"
             else -> "false"
         }
-        val js = "window.renderMessages(${arr}, $mode);"
-        webView.evaluateJavascript(js, null)
+        webView.evaluateJavascript("window.renderFromBridge($mode);") { rawResult ->
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val ok = parseRenderSuccess(rawResult, expectedCount)
+            if (ok) {
+                lastRenderFingerprint = fingerprint
+                renderRetryScheduled = false
+                pendingScroll = false
+                pendingScrollAuto = false
+            } else {
+                Log.w("AgentBusWebView", "renderFromBridge did not succeed (raw=$rawResult); will retry")
+                lastRenderFingerprint = ""
+                if (!renderRetryScheduled) {
+                    renderRetryScheduled = true
+                    pollHandler.postDelayed({
+                        renderRetryScheduled = false
+                        if (!isFinishing && !isDestroyed && pageReady && lastRenderFingerprint.isEmpty()) {
+                            renderMessages(scrollBottom = scrollBottom, autoScroll = autoScroll)
+                        }
+                    }, 600L)
+                }
+            }
+        }
+    }
+
+    private fun parseRenderSuccess(rawResult: String?, expectedCount: Int): Boolean {
+        if (rawResult.isNullOrBlank() || rawResult == "null") return false
+        return try {
+            val decoded = JSONTokener(rawResult).nextValue()
+            val obj = when (decoded) {
+                is String -> JSONObject(decoded)
+                is JSONObject -> decoded
+                else -> return false
+            }
+            obj.optBoolean("ok", false) && obj.optInt("count", -1) == expectedCount
+        } catch (t: Throwable) {
+            Log.w("AgentBusWebView", "Failed to parse render result: $rawResult", t)
+            false
+        }
     }
 
     private fun sendMessage() {
@@ -582,21 +671,14 @@ class ProjectActivity : Activity() {
                 addView(
                     Ui.text(
                         context,
-                        if (meta.registered) "Tap Chat, Read, or ✎ Write per agent. Changing access resets that agent’s CLI session."
-                        else "Matched Mac folder. Tap Chat, Read, or ✎ Write to enable remote permission control.",
+                        if (meta.registered) "Check Read or ✎ Write per agent. Changing access does not modify the project's default team."
+                        else "Matched Mac folder. Check Read or ✎ Write to enable remote permission control (manage project team in Projects).",
                         11.5f,
                         R.color.app_dim,
                     ).apply { setPadding(0, 2, 0, 6) }
                 )
-                val defaultMac = agents.filter { it in setOf("claude", "codex", "neon") }.toSet()
                 for (a in agents) {
-                    val initMode = if (meta.registered) {
-                        meta.workspaceAuth[a] ?: "chat_only"
-                    } else if (a in defaultMac) {
-                        "read_only"
-                    } else {
-                        "chat_only"
-                    }
+                    val initMode = if (meta.registered) meta.effectiveAuthFor(a) else "chat_only"
                     val row = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -607,7 +689,7 @@ class ProjectActivity : Activity() {
                     accessPickers[a] = picker
                     row.addView(Ui.text(context, a, 13.5f, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                     row.addView(picker.view)
-                    addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = Ui.dp(context, 5) })
+                    addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = Ui.dp(context, 4) })
                 }
                 addView(
                     View(context).apply { setBackgroundColor(context.getColor(R.color.app_border)) },
@@ -642,12 +724,10 @@ class ProjectActivity : Activity() {
                     var wsErr: String? = null
                     if (newAuth != null && meta != null) {
                         val wsRes = if (meta.registered) {
-                            AgentBusClient.updateProject(
+                            // Update ONLY workspace_auth so default_team (including intentionally empty teams) is preserved.
+                            AgentBusClient.updateProjectWorkspaceAuth(
                                 applicationContext,
                                 project,
-                                meta.title.ifBlank { project },
-                                meta.archived,
-                                meta.defaultTeam.ifEmpty { agents },
                                 newAuth,
                             )
                         } else {
@@ -657,7 +737,7 @@ class ProjectActivity : Activity() {
                                 project,
                                 meta.host,
                                 meta.title.ifBlank { project },
-                                agents,
+                                emptyList(),
                                 newAuth,
                             )
                         }
