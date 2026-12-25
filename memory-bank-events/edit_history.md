@@ -2,6 +2,15 @@
 
 # Edit History
 
+- **2026-12-25 19:40:34 GMT+5:30** (evening) [T5]: Implemented T5c room-aware Emmy dotmail notifier (agent_bus_dotmail.py pending_multi/validate_instance_scope) and cloud client (agent_bus_dotmail_client.py room_aware mode, ?once=1 single-claim SSE, from_owner/owner_authorized_action tagging, chat_only enforcement, preserved owner-only test room & single global 31-min cooldown), plus SSE disconnect lease-release hardening (Router.release_lease + ?once=1 + MSG_PEEK in agent_bus_mcp.py). Verified 63/63 Python tests passing; live Emmy scope intentionally untouched pending coordination with Emmy.
+  - Modified: `agent_bus_dotmail.py`
+  - Modified: `agent_bus_dotmail_client.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `tests/test_dotmail.py`
+  - Modified: `memory-bank/implementation-details/dotmail-email-wake.md`
+- **2026-12-25 19:40:34 GMT+5:30** (evening) [T12]: Created T12 specification doc (agent-native-onboarding.md) capturing Deepak and Emmy's public distribution and idempotent installer architecture.
+  - Created: `memory-bank/implementation-details/agent-native-onboarding.md`
 - **2026-12-25 19:15:59 GMT+5:30** (evening) [T5]: Emmy recorded Deepak’s requested room-aware adapter and agent-native public onboarding handoff for Neon; live membership and project authorization verified, no code changes or deployment.
   - Created: `memory-bank/implementation-details/emmy-handoff-2026-12-25.md`
 - **2026-12-25 18:13:30 GMT+5:30** (evening) [T11]: Resolved all Astra round-3 review findings, Android chat rendering regression, and permissions checkbox UI: (1) ChatHtml.kt/ProjectActivity.kt non-blocking async KaTeX loading, immediate onPageReady, renderFromBridge via getMessagesJson, confirmed-result lastRenderFingerprint gating with retry, per-message plain-text fallback, WebChromeClient/window.onerror diagnostics, and onRenderProcessGone recovery; (2) agent_bus_router.py/mcp/listener/bridge enqueue-time max_workspace_access cap preventing queued-message privilege escalation, active-execution revocation via SSE event:cancel + 2s busy heartbeat + subprocess group kill + 409 late-ack rejection, monotonic auth_epoch invalidating sessions across revoke+regrant, project-wide read_write serialization (router + OS fcntl.flock lock), shared-registry precedence over stale legacy local mappings, effective_workspace_auth reporting, and Router._db_lock fixing SQLite WAL close/connect contention; (3) Web Hub (hub.js?v=14, hub.css?v=10) and Android (Ui.kt, MainActivity.kt, ProjectActivity.kt, AgentBusClient.kt) side-by-side [Read][Write] checkboxes decoupled from Default Team, PATCH-only workspace_auth preserving empty teams, and dirty-draft preservation across background refreshes. Verified 61/61 Python tests (including disposable-repo concurrent writer and active-kill tests), 5/5 Android JVM tests, lintVitalRelease, assembleDebug, assembleRelease, and node --check hub/hub.js.

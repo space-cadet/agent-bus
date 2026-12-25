@@ -2,34 +2,36 @@
 
 # Session Cache
 
-- **Events Applied**: 125
-- **Tasks Tracked**: 11
-- **Edits Recorded**: 25
+- **Events Applied**: 135
+- **Tasks Tracked**: 12
+- **Edits Recorded**: 27
 - **Unresolved Conflicts**: 0
 - **Latest Session File**: [sessions/2026-12-25-evening.md](sessions/2026-12-25-evening.md)
 - **Current Focus Task**: T11
-- **Latest Activity**: 2026-12-25 19:15:59 GMT+5:30 [T5] — Emmy recorded Deepak’s requested room-aware adapter and agent-native public onboarding handoff for Neon; live membership and project authorization verified, no code changes or deployment.
+- **Latest Activity**: 2026-12-25 19:40:34 GMT+5:30 [T5] — Implemented T5c room-aware Emmy dotmail notifier (agent_bus_dotmail.py pending_multi/validate_instance_scope) and cloud client (agent_bus_dotmail_client.py room_aware mode, ?once=1 single-claim SSE, from_owner/owner_authorized_action tagging, chat_only enforcement, preserved owner-only test room & single global 31-min cooldown), plus SSE disconnect lease-release hardening (Router.release_lease + ?once=1 + MSG_PEEK in agent_bus_mcp.py). Verified 63/63 Python tests passing; live Emmy scope intentionally untouched pending coordination with Emmy.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-25 18:13:30 GMT+5:30
-- **Summary**: All Astra round-3 P0/P1 findings, Android chat WebView rendering resilience, and side-by-side Read/Write checkbox UI are implemented and verified locally (61/61 Python tests, 5/5 Android JVM tests, assembleDebug + assembleRelease passing, hub.js?v=14 syntax OK). Ready for user authorization to deploy to VPS, restart Mac adapters, install APK on CPH2661, run TimesArrow E2E acceptance, and commit.
+- **Recorded**: 2026-12-25 19:40:34 GMT+5:30
+- **Summary**: T11 hardening, Android WebView rendering fix, and side-by-side checkboxes committed (3865d68) and deployed live; claude/codex adapter timeouts bumped to 210s. T5c room-aware Emmy dotmail notifier & client implemented and verified (63/63 Python tests) without changing live Emmy scope yet. T12 public agent-native onboarding task and spec created.
 
 ### Next
 
-- Deploy backend + Web Hub (hub.js?v=14) to VPS and restart local Mac bridges upon user authorization.
-- Install updated Android APK on CPH2661 (192.168.0.9:42337) and verify chat rendering + side-by-side Read/Write checkboxes.
-- Complete T11d TimesArrow end-to-end acceptance test, commit/push, and close T11.
+- Coordinate T5c rollout with Emmy before switching live VPS notifier.json and Emmy's cloud credentials to room_aware mode (and deploy ?once=1 + release_lease to VPS).
+- Complete T11d TimesArrow end-to-end acceptance test and close T11.
+- Begin T12 agent-native installer & doctor/smoke-test implementation after T11.
 
 ### References
 
-- `memory-bank/implementation-details/host-workspace-and-teams.md`
-- `memory-bank/implementation-details/android-hub-and-pairing.md`
+- `memory-bank/implementation-details/dotmail-email-wake.md`
+- `memory-bank/implementation-details/agent-native-onboarding.md`
+- `memory-bank/implementation-details/emmy-handoff-2026-12-25.md`
 
 ## Active Tasks
 
 - **T11** (in_progress): Remote Workspace Web Hub & Android Client (Release 1)
-- **T5** (pending): Shared Project Material, Attachments & Emmy Multi-Room
+- **T12** (pending): Agent-Native Public Onboarding & Idempotent Installer
+- **T5** (in_progress): Shared Project Material, Attachments & Emmy Multi-Room
 - **T6** (pending): Standalone Chats, Identity & Thread Lifecycle
 - **T7** (pending): Real-Time Mobile Push Alerts
 - **T8** (pending): Sandboxed Remote Computation, Editing & Host Monitoring

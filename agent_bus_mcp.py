@@ -32,7 +32,9 @@ import os
 import platform
 import re
 import secrets
+import select
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -2448,7 +2450,7 @@ def run_serve(argv: list[str]) -> int:
             auth = self.headers.get("Authorization", "")
             return auth[7:].strip() if auth.startswith("Bearer ") else ""
 
-        def _stream(self, iid):
+        def _stream(self, iid, once=False):
             if not router.authenticate(iid, self._instance_key()):
                 self._json(401, {"error": "Invalid instance credential"})
                 return
@@ -2465,6 +2467,16 @@ def run_serve(argv: list[str]) -> int:
                 version = notifier._version
                 until = time.monotonic() + 300
                 while time.monotonic() < until:
+                    # Detect client disconnect before claiming a new delivery so we
+                    # never lease work onto a closed SSE socket.
+                    try:
+                        readable, _, _ = select.select([self.connection], [], [], 0)
+                        if readable:
+                            peek = self.connection.recv(1, socket.MSG_PEEK)
+                            if not peek:
+                                return
+                    except OSError:
+                        return
                     cancellations = router.pop_cancellations(iid)
                     for cancel_ev in cancellations:
                         self.wfile.write(
@@ -2473,16 +2485,27 @@ def run_serve(argv: list[str]) -> int:
                         self.wfile.flush()
                     event = router.claim(iid)
                     if event:
-                        self.wfile.write(
-                            f"event: activate\ndata: {json.dumps(event)}\n\n".encode()
-                        )
-                        self.wfile.flush()
+                        try:
+                            self.wfile.write(
+                                f"event: activate\ndata: {json.dumps(event)}\n\n".encode()
+                            )
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            router.release_lease(event["delivery_id"], event["lease_id"])
+                            return
                         notifier.bump("delivery.updated", event["project"])
+                        if once:
+                            return
                         continue
-                    version, _ = notifier.wait_after(version, timeout=10)
-                    self.wfile.write(b": keepalive\n\n")
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+                    if once:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        return
+                    version, ev = notifier.wait_after(version, timeout=10)
+                    if ev is None:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 
         def do_PATCH(self):
@@ -2523,9 +2546,10 @@ def run_serve(argv: list[str]) -> int:
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
 
-            stream = re.fullmatch(r"/api/instances/([^/]+)/stream",path)
+            stream = re.fullmatch(r"/api/instances/([^/]+)/stream", path)
             if stream:
-                self._stream(urllib.parse.unquote(stream[1]))
+                once_flag = qs.get("once", [""])[0] in ("1", "true", "yes")
+                self._stream(urllib.parse.unquote(stream[1]), once=once_flag)
                 return
 
             # Static hub pages & assets

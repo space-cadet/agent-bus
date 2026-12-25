@@ -1189,6 +1189,17 @@ class Router:
                     payload["workspace_auth_epoch"] = auth_epoch
                 return payload
 
+    def release_lease(self, did, lease_id):
+        """Release an undelivered 'sent' lease immediately if the SSE socket broke before flush."""
+        with self.db() as c:
+            c.execute(
+                """UPDATE deliveries
+                   SET state='queued_offline', owner=NULL, lease=NULL, expires=NULL,
+                       workspace_access=NULL, updated=?
+                   WHERE id=? AND lease=? AND state='sent' AND revoked=0""",
+                (time.time(), did, lease_id),
+            )
+
     def ack(self, did, token, body):
         with self.db() as c:
             r = c.execute(

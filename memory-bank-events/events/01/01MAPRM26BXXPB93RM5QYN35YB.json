@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MAPRM26BXXPB93RM5QYN35YB","kind":"session.handoff","occurred_at":"2026-12-25T14:10:34.315Z","actor":"deepak","entity":{"type":"session","id":"latest"},"data":{"focus_task":null,"summary":null,"period":"evening","next":[],"open_questions":[],"references":["memory-bank/implementation-details/agent-native-onboarding.md"]}}

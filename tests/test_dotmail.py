@@ -1,11 +1,28 @@
+import json
+import os
+import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
+import urllib.error
+import urllib.request
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 
-from agent_bus_dotmail import MIN_INTERVAL, SUBJECT, maybe_send, pending
+import agent_bus_dotmail_client as dot_client
+import agent_bus_mcp as bus
+from agent_bus_dotmail import (
+    MIN_INTERVAL,
+    SUBJECT,
+    maybe_send,
+    pending,
+    pending_multi,
+    validate_instance_scope,
+)
 from agent_bus_router import Router
 
 
@@ -58,3 +75,211 @@ class DotmailTests(unittest.TestCase):
             self.assertEqual(pending(router, "demo", "sample", "dot", {"deepak"}), [1])
             router.room("demo", "sample", {"autonomy": "manual"})
             self.assertEqual(pending(router, "demo", "sample", "dot", {"deepak"}), [])
+
+    def test_room_aware_multi_room_policy_membership_and_global_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for proj in ("agent-bus", "thermal-intertwiners", "removed-proj"):
+                with bus.scoped_context(bus_dir=base / proj):
+                    bus.init_db()
+            router = Router(base, [], bus.extract_mentions)
+            h_key = router.register_host({"host_id": "mac1", "label": "Mac", "max_mode": "read_write"})["credential"]
+            router.sync_host_catalog(
+                "mac1",
+                {
+                    "max_mode": "read_write",
+                    "projects": [
+                        {"slug": "thermal-intertwiners", "name": "Thermal", "available": True, "max_mode": "read_write"},
+                        {"slug": "removed-proj", "name": "Removed", "available": True, "max_mode": "read_write"},
+                    ],
+                },
+            )
+            router.register_project(
+                {
+                    "kind": "workspace",
+                    "slug": "thermal-intertwiners",
+                    "host": "mac1",
+                    "default_team": ["claude", "codex", "dot"],
+                    "workspace_auth": {"dot": "read_write"},
+                }
+            )
+            router.register_project(
+                {
+                    "kind": "workspace",
+                    "slug": "removed-proj",
+                    "host": "mac1",
+                    "default_team": ["dot"],
+                }
+            )
+            dot_cred = router.register(
+                {
+                    "instance_id": "dot@cloud:email-v1",
+                    "agent": "dot",
+                    "host": "cloud",
+                    "location": "cloud",
+                    "projects": ["*"],
+                    "project_defaults": {"*": "dot-cloud"},
+                    "conversations": [
+                        {"project": "agent-bus", "thread_id": "emmy-dotmail-test", "host_conv_id": "dot-test"}
+                    ],
+                    "capabilities": {"wake_mode": "email"},
+                    "autonomy": "auto",
+                }
+            )["credential"]
+            cfg = {
+                "mode": "room_aware",
+                "base": str(base),
+                "instance_id": "dot@cloud:email-v1",
+                "instance_credential": dot_cred,
+                "agent": "dot",
+                "owner": "deepak",
+                "senders": ["deepak", "claude", "codex", "neon"],
+                "owner_only_rooms": ["agent-bus/emmy-dotmail-test"],
+            }
+            self.assertEqual(validate_instance_scope(router, cfg), "room_aware")
+
+            # Seed room policies
+            router.room("agent-bus", "emmy-dotmail-test", {"autonomy": "auto", "membership": "custom", "participants": ["dot", "claude"]})
+            router.room("thermal-intertwiners", "research-1", {"autonomy": "auto", "membership": "inherit"})
+            router.room("thermal-intertwiners", "manual-room", {"autonomy": "manual", "membership": "inherit"})
+            router.room("thermal-intertwiners", "claude-only", {"autonomy": "auto", "membership": "custom", "participants": ["claude"]})
+            router.room("removed-proj", "r1", {"autonomy": "auto", "membership": "inherit"})
+
+            def post_msg(project, room, sender, to="dot"):
+                with bus.scoped_context(bus_dir=base / project, agent=sender):
+                    return bus.tool_post_message({"thread_id": room, "to": to, "kind": "question", "subject": "hi", "body": "ping"})["id"]
+
+            # Owner in test room -> eligible; peer in test room -> blocked by owner_only_rooms
+            post_msg("agent-bus", "emmy-dotmail-test", "deepak")
+            post_msg("agent-bus", "emmy-dotmail-test", "claude")
+            # Peer in research room -> eligible; manual & excluded rooms -> blocked
+            post_msg("thermal-intertwiners", "research-1", "claude")
+            post_msg("thermal-intertwiners", "manual-room", "deepak")
+            post_msg("thermal-intertwiners", "claude-only", "deepak", to="all")
+            # Tombstoned project -> blocked
+            post_msg("removed-proj", "r1", "deepak")
+            router.unregister_project("removed-proj")
+
+            ids = pending_multi(router, "dot@cloud:email-v1", "dot", cfg)
+            self.assertEqual(len(ids), 2)
+
+            # All rooms coalesce into ONE global 31-minute cooldown with content-free wake mail
+            state = base / "wake-state.json"
+            sent = []
+            self.assertTrue(maybe_send(state, ids, "bus@example.com", "dot@example.org", sent.append, now=1000))
+            self.assertFalse(maybe_send(state, ids, "bus@example.com", "dot@example.org", sent.append, now=1000 + MIN_INTERVAL - 1))
+            self.assertEqual(len(sent), 1)
+            msg = BytesParser(policy=policy.default).parsebytes(sent[0])
+            self.assertNotIn("thermal-intertwiners", msg.get_content())
+            self.assertNotIn("research-1", msg.get_content())
+
+    def test_dotmail_client_room_aware_claim_reply_and_origin_guards(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        srv_url = f"http://127.0.0.1:{port}"
+        srv = subprocess.Popen(
+            [sys.executable, bus.__file__, "--serve", "--port", str(port), "--token", "admintok"],
+            env=dict(os.environ, AGENT_BUS_BASE_DIR=str(base), AGENT_BUS_URL=""),
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(srv.wait, 5)
+        self.addCleanup(srv.terminate)
+
+        def req(path, body=None, key="admintok", method=None):
+            r = urllib.request.Request(
+                f"{srv_url}/api/{path}",
+                data=(json.dumps(body).encode() if body is not None else None),
+                method=method,
+                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return json.load(resp)
+
+        for _ in range(60):
+            try:
+                req("projects")
+                break
+            except urllib.error.URLError:
+                time.sleep(0.05)
+
+        # Enroll Mac host + thermal project with dot granted read_write (cloud host must still be clamped to chat_only)
+        h_key = req("hosts/register", {"host_id": "mac1", "label": "Mac", "max_mode": "read_write"})["credential"]
+        req(
+            "hosts/mac1/catalog",
+            {"max_mode": "read_write", "projects": [{"slug": "thermal", "name": "Thermal", "available": True, "max_mode": "read_write"}]},
+            h_key,
+        )
+        req(
+            "projects/register",
+            {"kind": "workspace", "slug": "thermal", "host": "mac1", "default_team": ["claude", "dot"], "workspace_auth": {"dot": "read_write"}},
+        )
+        dot_agent_tok = req("agent-tokens", {"agent": "dot", "name": "Emmy"})["agentToken"]
+        dot_inst_tok = req(
+            "instances/register",
+            {
+                "instance_id": "dot@cloud:email-v1",
+                "agent": "dot",
+                "host": "cloud",
+                "location": "cloud",
+                "projects": ["*"],
+                "project_defaults": {"*": "dot-cloud"},
+                "conversations": [
+                    {"project": "agent-bus", "thread_id": "emmy-dotmail-test", "host_conv_id": "dot-test"}
+                ],
+                "capabilities": {"wake_mode": "email"},
+                "autonomy": "auto",
+            },
+        )["credential"]
+        req("instances/dot@cloud:email-v1/heartbeat", {"state": "idle"}, dot_inst_tok)
+
+        cfg = {
+            "server_url": srv_url,
+            "mode": "room_aware",
+            "agent": "dot",
+            "instance_id": "dot@cloud:email-v1",
+            "agent_token": dot_agent_tok,
+            "instance_token": dot_inst_tok,
+            "owner": "deepak",
+            "senders": ["deepak", "claude", "codex", "neon"],
+            "owner_only_rooms": ["agent-bus/emmy-dotmail-test"],
+        }
+        state = base / "pending.json"
+
+        # Verify cloud client refuses non-chat_only workspace_access
+        with self.assertRaisesRegex(ValueError, "cannot accept local workspace access"):
+            dot_client.validate_delivery_scope(
+                cfg, {"project": "thermal", "thread_id": "r1", "to": "dot", "workspace_access": "read_write"}
+            )
+
+        # Peer message in owner-only test room is rejected and failed cleanly
+        req("projects/agent-bus/threads/emmy-dotmail-test/policy", {"autonomy": "auto", "membership": "custom", "participants": ["dot", "claude"]}, method="PATCH")
+        req("projects/agent-bus/messages", {"thread_id": "emmy-dotmail-test", "agent": "claude", "to": "dot", "subject": "hi", "body": "peer in test room"})
+        self.assertIsNone(dot_client.get_request(cfg, state))
+        self.assertFalse(state.exists())
+
+        # Peer message in research room is claimed with from_owner=False, owner_authorized_action=False, workspace_access=chat_only
+        t = req("projects/thermal/threads", {"title": "Research"})
+        tid = t["thread_id"]
+        req("projects/thermal/messages", {"thread_id": tid, "agent": "claude", "to": "dot", "kind": "question", "subject": "Check", "body": "Audit Schur-Weyl?"})
+        claimed = dot_client.get_request(cfg, state)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["project"], "thermal")
+        self.assertEqual(claimed["thread_id"], tid)
+        self.assertEqual(claimed["from"], "claude")
+        self.assertFalse(claimed["from_owner"])
+        self.assertFalse(claimed["owner_authorized_action"])
+        self.assertEqual(claimed["workspace_access"], "chat_only")
+
+        replied = dot_client.reply(cfg, state, "Verified: nonproportional traceless logarithms.")
+        self.assertEqual(replied["project"], "thermal")
+        self.assertEqual(replied["thread_id"], tid)
+        self.assertFalse(state.exists())
+
+        board = req("projects/thermal/board")
+        self.assertEqual(board["messages"][0]["from"], "dot")
+        self.assertEqual(board["messages"][0]["to"], "claude")
+        self.assertEqual(board["messages"][1]["deliveries"][0]["state"], "replied")
