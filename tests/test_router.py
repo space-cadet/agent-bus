@@ -522,3 +522,270 @@ class TestRouting(unittest.TestCase):
         board = self.req("projects/research/board")
         self.assertEqual(board["messages"][0]["body"], "wild pong")
         self.assertEqual(board["messages"][1]["deliveries"][0]["state"], "replied")
+
+    def test_host_catalog_project_registration_teams_membership_and_titles(self):
+        # 1. Enroll wildcard Mac workers for claude, codex, neon
+        worker_keys = {}
+        for agent in ("claude", "codex", "neon"):
+            reg = dict(
+                self.reg,
+                instance_id=f"{agent}-wild",
+                agent=agent,
+                projects=["*"],
+                conversations=[],
+                project_defaults={"*": f"{agent}-default"},
+            )
+            worker_keys[agent] = self.req("instances/register", reg)["credential"]
+            self.req(f"instances/{agent}-wild/heartbeat", {"state": "idle"}, worker_keys[agent])
+
+        # 2. Enroll Mac host & sync discovered catalog
+        host_res = self.req(
+            "hosts/register",
+            {"host_id": "mac1", "label": "Deepak Mac", "max_mode": "read_only"},
+        )
+        host_key = host_res["credential"]
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req("hosts/mac1/catalog", {"projects": []}, "wrong-key")
+        self.assertEqual(err.exception.code, 401)
+        self.req(
+            "hosts/mac1/catalog",
+            {
+                "label": "Deepak Mac",
+                "max_mode": "read_only",
+                "projects": [
+                    {
+                        "slug": "timesarrow",
+                        "name": "TimesArrow",
+                        "available": True,
+                        "max_mode": "read_only",
+                        "indicators": {"has_git": True, "has_memory_bank": True},
+                    }
+                ],
+            },
+            host_key,
+        )
+
+        # Undiscovered workspace slug must be rejected
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req("projects/register", {"kind": "workspace", "slug": "secret-dir"})
+        self.assertEqual(err.exception.code, 400)
+
+        # Agent tokens cannot register or modify projects
+        agent_tok = self.req("agent-tokens", {"agent": "claude"})["agentToken"]
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req("projects/register", {"kind": "workspace", "slug": "timesarrow"}, agent_tok)
+        self.assertEqual(err.exception.code, 403)
+
+        # 3. Register TimesArrow with default team [claude, codex]
+        proj = self.req(
+            "projects/register",
+            {
+                "kind": "workspace",
+                "slug": "timesarrow",
+                "default_team": ["claude", "codex"],
+            },
+        )
+        self.assertEqual(proj["title"], "TimesArrow")
+        self.assertEqual(proj["default_team"], ["claude", "codex"])
+        self.assertEqual(proj["workspace_auth"], {"claude": "read_only", "codex": "read_only"})
+        self.assertTrue(proj["available"])
+
+        cat = self.req("catalog")
+        self.assertTrue(cat["discovered"][0]["registered"])
+        self.assertEqual(cat["projects"][0]["slug"], "timesarrow")
+
+        # 4. Create titled thread (inherits project team) + custom empty thread + custom pinned thread
+        t_inherit = self.req("projects/timesarrow/threads", {"title": "Section 10 review"})
+        tid_inh = t_inherit["thread_id"]
+        self.assertEqual(t_inherit["policy"]["title"], "Section 10 review")
+        self.assertEqual(t_inherit["policy"]["membership"], "inherit")
+
+        t_empty = self.req(
+            "projects/timesarrow/threads",
+            {"title": "Quiet notes", "membership": "custom", "participants": []},
+        )
+        tid_empty = t_empty["thread_id"]
+
+        t_custom = self.req(
+            "projects/timesarrow/threads",
+            {"title": "Claude only", "membership": "custom", "participants": ["claude"]},
+        )
+        tid_custom = t_custom["thread_id"]
+
+        # Board lists newly seeded empty threads with titles & effective participants
+        board0 = self.req("projects/timesarrow/board")
+        by_tid = {t["thread_id"]: t for t in board0["threads"]}
+        self.assertEqual(by_tid[tid_inh]["title"], "Section 10 review")
+        self.assertEqual(by_tid[tid_inh]["effective_participants"], ["claude", "codex"])
+        self.assertEqual(by_tid[tid_empty]["effective_participants"], [])
+        self.assertEqual(by_tid[tid_custom]["effective_participants"], ["claude"])
+
+        # Empty custom team must NOT invite any agent
+        self.req(
+            "projects/timesarrow/messages",
+            {"thread_id": tid_empty, "agent": "deepak", "to": "all", "subject": "hi", "body": "nobody here"},
+        )
+        self.assertIsNone(self.router.claim("claude-wild"))
+        self.assertIsNone(self.router.claim("codex-wild"))
+        self.assertIsNone(self.router.claim("neon-wild"))
+
+        # 5. Propagate project team update: add neon, revoke claude's workspace read access
+        self.req(
+            "projects/timesarrow",
+            {
+                "default_team": ["claude", "codex", "neon"],
+                "workspace_auth": {"claude": "chat_only", "codex": "read_only", "neon": "read_only"},
+            },
+            method="PATCH",
+        )
+
+        # Inherit thread automatically picks up neon + carries live workspace_access on SSE claim
+        self.req(
+            "projects/timesarrow/messages",
+            {"thread_id": tid_inh, "agent": "deepak", "to": "all", "subject": "s10", "body": "review s10"},
+        )
+        ev_neon = self.router.claim("neon-wild")
+        ev_claude = self.router.claim("claude-wild")
+        ev_codex = self.router.claim("codex-wild")
+        self.assertIsNotNone(ev_neon)
+        self.assertEqual(ev_neon["workspace_access"], "read_only")
+        self.assertEqual(ev_claude["workspace_access"], "chat_only")
+        self.assertEqual(ev_codex["workspace_access"], "read_only")
+
+        # Release claims so we can test custom thread isolation & revocation
+        for agent, ev in (("neon", ev_neon), ("claude", ev_claude), ("codex", ev_codex)):
+            self.router.ack(ev["delivery_id"], worker_keys[agent], {"lease_id": ev["lease_id"], "state": "failed"})
+
+        # Custom thread keeps ONLY claude (neon NOT added), and still enforces claude's revoked chat_only!
+        self.req(
+            "projects/timesarrow/messages",
+            {"thread_id": tid_custom, "agent": "deepak", "to": "all", "subject": "c", "body": "check"},
+        )
+        self.assertIsNone(self.router.claim("neon-wild"))
+        self.assertIsNone(self.router.claim("codex-wild"))
+        ev_c2 = self.router.claim("claude-wild")
+        self.assertIsNotNone(ev_c2)
+        self.assertEqual(ev_c2["workspace_access"], "chat_only")
+        self.router.ack(ev_c2["delivery_id"], worker_keys["claude"], {"lease_id": ev_c2["lease_id"], "state": "failed"})
+
+        # 6. Auto-seeding on first human message in a new thread of a registered project
+        self.req(
+            "projects/timesarrow/messages",
+            {
+                "thread_id": "auto-seeded-room",
+                "thread_title": "Auto Seeded",
+                "agent": "deepak",
+                "to": "neon",
+                "subject": "hi",
+                "body": "hello neon",
+            },
+        )
+        ev_auto = self.router.claim("neon-wild")
+        self.assertIsNotNone(ev_auto)
+        self.assertEqual(ev_auto["thread_id"], "auto-seeded-room")
+        pol_auto = self.req("projects/timesarrow/threads/auto-seeded-room/policy")
+        self.assertEqual(pol_auto["membership"], "inherit")
+        self.assertEqual(pol_auto["title"], "Auto Seeded")
+
+        # 7. Discussion-only project cannot grant read_only workspace access; unregister leaves files untouched
+        disc = self.req("projects/register", {"kind": "discussion", "title": "Physics Ideas"})
+        self.assertEqual(disc["slug"], "physics-ideas")
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req(
+                "projects/physics-ideas",
+                {"workspace_auth": {"claude": "read_only"}},
+                method="PATCH",
+            )
+        self.assertEqual(err.exception.code, 400)
+        rem = self.req("projects/physics-ideas", method="DELETE")
+        self.assertTrue(rem["removed"])
+        self.assertTrue(rem["files_untouched"])
+
+    def test_t10_review_regressions_host_binding_duplicate_thread_empty_participants_and_unregister_db(self):
+        # Enroll two hosts (mac1 and mac2) both advertising `shared-slug`
+        h1_key = self.req("hosts/register", {"host_id": "mac1", "label": "Mac 1", "max_mode": "read_only"})["credential"]
+        h2_key = self.req("hosts/register", {"host_id": "mac2", "label": "Mac 2", "max_mode": "read_only"})["credential"]
+        cat_body = {
+            "max_mode": "read_only",
+            "projects": [{"slug": "shared-slug", "name": "Shared", "available": True, "max_mode": "read_only", "indicators": {"has_git": True}}],
+        }
+        self.req("hosts/mac1/catalog", cat_body, h1_key)
+        self.req("hosts/mac2/catalog", cat_body, h2_key)
+
+        # Register `shared-slug` bound explicitly to mac1
+        self.req(
+            "projects/register",
+            {"kind": "workspace", "slug": "shared-slug", "host": "mac1", "default_team": ["codex", "claude"]},
+        )
+
+        # Enroll codex on mac1 and claude on mac2
+        k_mac1 = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="codex-mac1", agent="codex", host="mac1", projects=["*"], conversations=[], project_defaults={"*": "c1"}),
+        )["credential"]
+        k_mac2 = self.req(
+            "instances/register",
+            dict(self.reg, instance_id="claude-mac2", agent="claude", host="mac2", projects=["*"], conversations=[], project_defaults={"*": "c2"}),
+        )["credential"]
+        self.req("instances/codex-mac1/heartbeat", {"state": "idle"}, k_mac1)
+        self.req("instances/claude-mac2/heartbeat", {"state": "idle"}, k_mac2)
+
+        # Finding 4: mac1 worker gets read_only; mac2 worker is downgraded to chat_only
+        t_host = self.req("projects/shared-slug/threads", {"title": "Host check"})
+        self.req(
+            "projects/shared-slug/messages",
+            {"thread_id": t_host["thread_id"], "agent": "deepak", "to": "all", "subject": "check", "body": "check"},
+        )
+        ev_m1 = self.router.claim("codex-mac1")
+        ev_m2 = self.router.claim("claude-mac2")
+        self.assertEqual(ev_m1["workspace_access"], "read_only")
+        self.assertEqual(ev_m2["workspace_access"], "chat_only")
+        self.router.ack(ev_m1["delivery_id"], k_mac1, {"lease_id": ev_m1["lease_id"], "state": "failed"})
+        self.router.ack(ev_m2["delivery_id"], k_mac2, {"lease_id": ev_m2["lease_id"], "state": "failed"})
+
+        # Finding 5: Creating a thread with an existing ID fails with 409 and preserves existing policy
+        self.req(
+            "projects/shared-slug/threads",
+            {"thread_id": "paused-room", "title": "Paused", "autonomy": "manual"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req(
+                "projects/shared-slug/threads",
+                {"thread_id": "paused-room", "title": "Hijacked", "autonomy": "auto"},
+            )
+        self.assertEqual(err.exception.code, 409)
+        pol = self.req("projects/shared-slug/threads/paused-room/policy")
+        self.assertEqual(pol["autonomy"], "manual")
+        self.assertEqual(pol["title"], "Paused")
+
+        # Also reject create_thread when messages already exist for that thread_id (even without a policy row)
+        self.post(thread_id="preexisting-msg-room", to="neon")
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req("projects/demo/threads", {"thread_id": "preexisting-msg-room", "title": "Dup"})
+        self.assertEqual(err.exception.code, 409)
+
+        # Finding 6: Explicitly passing `participants: []` without `membership` means custom empty (no agents)
+        t_empty = self.req(
+            "projects/shared-slug/threads",
+            {"title": "No Agents", "participants": []},
+        )
+        self.assertEqual(t_empty["policy"]["membership"], "custom")
+        self.assertEqual(t_empty["policy"]["participants"], [])
+        self.req(
+            "projects/shared-slug/messages",
+            {"thread_id": t_empty["thread_id"], "agent": "deepak", "to": "all", "subject": "quiet", "body": "quiet"},
+        )
+        self.assertIsNone(self.router.claim("codex-mac1"))
+        self.assertIsNone(self.router.claim("claude-mac2"))
+
+        # Finding 3: Unregistering a zero-message project preserves its VPS database/locks, and unknown slug returns 404
+        self.req("projects/register", {"kind": "discussion", "slug": "keep-db", "title": "Keep DB"})
+        self.req("projects/keep-db/tool/claim_lock", {"agent": "deepak", "args": {"resource": "paper.tex", "reason": "edit"}})
+        rem = self.req("projects/keep-db", method="DELETE")
+        self.assertTrue(rem["removed"])
+        self.assertTrue((self.base / "keep-db" / "bus.sqlite").is_file())
+        board = self.req("projects/keep-db/board")
+        self.assertEqual(len(board["active_locks"]), 1)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req("projects/keep-db", method="DELETE")
+        self.assertEqual(err.exception.code, 404)

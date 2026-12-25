@@ -2,6 +2,24 @@
 
 # Edit History
 
+- **2026-12-25 16:11:46 GMT+5:30** (afternoon) [T10]: Resolved all 6 Astra T10 review findings with regression tests (50/50 tests passing): (1) two-pass slug reservation in agent_bus_host.py so new earlier-root projects never steal existing slugs, (2) symlink skip + root containment check during automatic discovery, (3) preserve VPS bus.sqlite on DELETE /api/projects/{slug} and return 404 when unregistered, (4) bind workspace authorization strictly to the project's registered host in Router._workspace_access_for(), (5) reject duplicate create_thread (policy or existing messages) with 409 Conflict, (6) unify room-policy builder and treat explicit empty participants: [] as membership='custom'. Also fixed latent SQLite WAL/init_db concurrency race in agent_bus_mcp.py (10/10 concurrent token stress runs passing).
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Modified: `tests/test_bridge.py`
+  - Modified: `tests/test_router.py`
+  - Created: `agent_bus_host.py`
+  - Created: `tests/test_host.py`
+- **2026-12-25 16:06:05 GMT+5:30** (afternoon) [T10]: Implemented T10a-T10d locally (47/47 unit tests passing): agent_bus_host.py (Mac project discovery across scan roots with collision disambiguation, unmounted-drive preservation, host-side read_only ceiling, workspaces.json, sanitized VPS catalog push, and add-root/add-project/scan/serve CLI), agent_bus_bridge.py (shared workspaces.json lookup by mtime, VPS/host capability intersection, automatic CLI session invalidation on workspace/permission change, and closed-set predefined sanitize_adapter_error descriptions), agent_bus_router.py & agent_bus_mcp.py (WAL-mode routing.sqlite hosts/host_catalog/projects tables, 4-state catalog/registration/auth APIs, explicit inherit/custom/all room membership with backward-compatible legacy rows, team propagation, room display titles, auto-seeded room policies, and live workspace_access on SSE claims), plus tests/test_host.py and expanded test_bridge.py & test_router.py. Dry-run discovered 155 projects on Deepak's Mac including timesarrow, thermal-intertwiners, and arxivite.
+  - Modified: `agent_bus_bridge.py`
+  - Modified: `agent_bus_mcp.py`
+  - Modified: `agent_bus_router.py`
+  - Modified: `memory-bank/implementation-details/host-workspace-and-teams.md`
+  - Modified: `tests/test_bridge.py`
+  - Modified: `tests/test_router.py`
+  - Created: `agent_bus_host.py`
+  - Created: `tests/test_host.py`
 - **2026-12-25 15:31:53 GMT+5:30** (afternoon) [T9]: Implemented Phase 1 fix for Neon headless agy read-only workspace failure and sanitized adapter errors (agent_bus_bridge.py, tests/test_bridge.py — 42/42 passing). Added bounded read-only workspace file index (summarize_workspace_files), explicit read_file-only sandbox guidance for agy, denied-tool/empty-reply detection in extract_agy_json(), path-redacted sanitize_adapter_error() for ack('failed'), and ValueError handling in Bridge.run() for unmounted drives. Verified locally reading 8 thermal-intertwiners Memory Bank files via headless agy; cleared stale neon room session and restarted all three Mac LaunchAgents.
   - Modified: `agent_bus_bridge.py`
   - Modified: `memory-bank/activeContext.md`

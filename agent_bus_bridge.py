@@ -156,6 +156,7 @@ def summarize_workspace_files(
 
 
 def sanitize_adapter_error(exc):
+    """Map local exceptions to closed-set, secret-free descriptions for the VPS."""
     if isinstance(exc, WorkspaceUnavailableError):
         return "Workspace unavailable (directory not found or unmounted)"
     if isinstance(exc, subprocess.TimeoutExpired):
@@ -167,33 +168,105 @@ def sanitize_adapter_error(exc):
         return "Local adapter configuration error"
     if isinstance(exc, RuntimeError):
         msg = " ".join(str(exc).split())
-        if "authentication expired" in msg.lower():
+        lower = msg.lower()
+        if "authentication expired" in lower:
             return "Adapter authentication expired"
-        if "print_timeout" in msg or "timed out" in msg.lower():
+        if "print_timeout" in lower or "timed out" in lower:
             return "Adapter timed out"
-        if msg.startswith(
-            (
-                "Headless tool permission denied",
-                "Empty agy reply",
-                "Invalid reply",
-                "Reply lease expired",
-                "adapter exited ",
-                "agy failed:",
-            )
-        ):
-            # Redact absolute filesystem paths before sending to the VPS.
-            cleaned = re.sub(r"/(?:Users|Volumes|home|var|tmp|etc|opt|Library)/\S+", "<path>", msg)
-            return _trim_text(cleaned, MAX_ACK_ERROR_CHARS)
+        if msg.startswith("Headless tool permission denied"):
+            return "Headless tool permission denied"
+        if msg.startswith("Empty agy reply"):
+            return "Adapter returned an empty reply"
+        if msg == "Invalid reply":
+            return "Adapter returned an invalid reply"
+        if msg == "Reply lease expired":
+            return "Reply lease expired"
+        exit_match = re.match(r"^adapter exited (-?\d+)\b", msg)
+        if exit_match:
+            return f"Adapter exited with status {exit_match.group(1)}"
+        if msg.startswith("agy failed:"):
+            return "Headless Antigravity adapter failed"
     return "Local adapter failed"
 
 
-def resolve_workspace(cfg, project):
+def load_shared_workspaces(workspaces_path, cache=None):
+    if not workspaces_path:
+        return None
+    p = Path(workspaces_path).expanduser()
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    key = str(p)
+    if cache is not None and key in cache and cache[key][0] == st.st_mtime_ns:
+        return cache[key][1]
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if cache is not None:
+        cache[key] = (st.st_mtime_ns, data)
+    return data
+
+
+def workspace_session_fingerprint(workspace):
+    if workspace and workspace.get("mode") == "read_only" and workspace.get("path"):
+        return str(workspace["path"]), "read_only"
+    return "", "chat_only"
+
+
+def session_matches_workspace(session_entry, workspace):
+    if not isinstance(session_entry, dict):
+        return False
+    cur_path, cur_mode = workspace_session_fingerprint(workspace)
+    prev_path = str(session_entry.get("workspace_path") or "")
+    prev_mode = str(session_entry.get("workspace_mode") or "chat_only")
+    return prev_path == cur_path and prev_mode == cur_mode
+
+
+def resolve_workspace(cfg, project, vps_access=None, shared_registry=None):
+    if vps_access == "chat_only":
+        return None
+    if vps_access is not None and vps_access != "read_only":
+        raise ValueError(f"Unsupported workspace mode for {project}: {vps_access}")
+
     mapping = cfg.get("project_workspaces")
-    if not isinstance(mapping, dict):
-        return None
-    entry = mapping.get(project)
+    entry = mapping.get(project) if isinstance(mapping, dict) else None
+    from_shared = False
+
     if entry is None:
-        return None
+        if vps_access != "read_only":
+            return None
+        projects = (
+            shared_registry.get("projects")
+            if isinstance(shared_registry, dict)
+            else None
+        )
+        shared_entry = projects.get(project) if isinstance(projects, dict) else None
+        if not isinstance(shared_entry, dict):
+            raise WorkspaceUnavailableError(
+                f"Workspace not discovered on host for {project}"
+            )
+        host_ceiling = str(
+            shared_entry.get("max_mode")
+            or shared_registry.get("max_mode")
+            or "read_only"
+        ).strip()
+        if host_ceiling == "chat_only":
+            return None
+        if host_ceiling != "read_only":
+            raise ValueError(
+                f"Unsupported workspace mode for {project}: {host_ceiling}"
+            )
+        if shared_entry.get("available") is False:
+            raise WorkspaceUnavailableError(
+                f"Workspace unavailable on host for {project}"
+            )
+        entry = {"path": shared_entry.get("path"), "mode": "read_only"}
+        from_shared = True
+
     if isinstance(entry, str):
         raw_path, mode = entry, "read_only"
     elif isinstance(entry, dict):
@@ -210,7 +283,11 @@ def resolve_workspace(cfg, project):
         raise WorkspaceUnavailableError(
             f"Workspace directory not found for {project}: {path}"
         )
-    return {"path": str(path), "mode": mode}
+    return {
+        "path": str(path),
+        "mode": mode,
+        "source": "shared" if from_shared else "local",
+    }
 
 
 def build_prompt(agent, iid, project, room, msg, rows, cfg, workspace=None):
@@ -547,6 +624,7 @@ class Bridge:
         self.stop = threading.Event()
         self._locks_guard = threading.Lock()
         self._session_locks = {}
+        self._workspace_cache = {}
         if not bus.REMOTE_URL.startswith(("https://", "http://127.0.0.1:")):
             raise ValueError("Set AGENT_BUS_URL to the HTTPS bus address")
 
@@ -724,7 +802,26 @@ class Bridge:
                     sessions = self.state.setdefault("sessions", {})
                     existing_session = sessions.get(session_key)
                     driver = self.cfg.get("session_driver")
-                    workspace = resolve_workspace(self.cfg, project)
+                    ws_file = self.cfg.get("workspaces_file") or (
+                        self.bus.BASE_BUS_DIR / "workspaces.json"
+                    )
+                    shared_registry = load_shared_workspaces(
+                        ws_file, cache=self._workspace_cache
+                    )
+                    workspace = resolve_workspace(
+                        self.cfg,
+                        project,
+                        vps_access=event.get("workspace_access"),
+                        shared_registry=shared_registry,
+                    )
+                    # Auto-invalidate stored CLI session whenever workspace identity
+                    # or effective permission changes (both granting and revoking access).
+                    if existing_session and not session_matches_workspace(
+                        existing_session, workspace
+                    ):
+                        sessions.pop(session_key, None)
+                        save(self.file, self.state)
+                        existing_session = None
                     argv, next_session, is_jsonl = resolve_session_command(
                         self.cfg, existing_session, workspace=workspace
                     )
@@ -769,9 +866,16 @@ class Bridge:
                         reply = raw
                     if not reply or len(reply) > MAX_REPLY_CHARS:
                         raise RuntimeError("Invalid reply")
-                    if next_session and next_session != existing_session:
-                        sessions[session_key] = next_session
-                        save(self.file, self.state)
+                    if next_session:
+                        ws_path, ws_mode = workspace_session_fingerprint(workspace)
+                        next_session = dict(
+                            next_session,
+                            workspace_path=ws_path,
+                            workspace_mode=ws_mode,
+                        )
+                        if next_session != existing_session:
+                            sessions[session_key] = next_session
+                            save(self.file, self.state)
             except Exception as exc:
                 pending_map.pop(session_key, None)
                 save(self.file, self.state)

@@ -149,22 +149,33 @@ def now_ist() -> str:
     return datetime.datetime.now(IST).isoformat(timespec="seconds")
 
 
+_INIT_DB_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[str] = set()
+
+
 def get_conn() -> sqlite3.Connection:
     bdir = cur_bus_dir()
     db_path = cur_db_path()
     bdir.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=10.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
 def init_db() -> None:
-    conn = get_conn()
-    try:
-        conn.executescript(
+    db_path = cur_db_path()
+    key = str(db_path)
+    if key in _INITIALIZED_DBS and db_path.is_file():
+        return
+    with _INIT_DB_LOCK:
+        if key in _INITIALIZED_DBS and db_path.is_file():
+            return
+        conn = get_conn()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -228,9 +239,10 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_state ON sessions(state, last_heartbeat DESC);
             """
-        )
-    finally:
-        conn.close()
+            )
+            _INITIALIZED_DBS.add(key)
+        finally:
+            conn.close()
 
 
 def log_event(
@@ -2477,16 +2489,28 @@ def run_serve(argv: list[str]) -> int:
                 return
             path = urllib.parse.urlparse(self.path).path.rstrip("/")
             match = re.fullmatch(r"/api/projects/([^/]+)/threads/([^/]+)/policy", path)
-            if not match:
-                self._json(404, {"error": "Not found"})
+            if match:
+                try:
+                    project, room = map(urllib.parse.unquote, match.groups())
+                    result = router.room(project, room, self._read_json())
+                    notifier.bump("policy.updated", project)
+                    self._json(200, result)
+                except (TypeError, ValueError) as exc:
+                    self._json(400, {"error": str(exc)})
                 return
-            try:
-                project, room = map(urllib.parse.unquote, match.groups())
-                result = router.room(project, room, self._read_json())
-                notifier.bump("policy.updated", project)
-                self._json(200, result)
-            except (TypeError, ValueError) as exc:
-                self._json(400, {"error": str(exc)})
+            proj_match = re.fullmatch(r"/api/projects/([^/]+)", path)
+            if proj_match:
+                try:
+                    slug = urllib.parse.unquote(proj_match.group(1))
+                    result = router.update_project(slug, self._read_json())
+                    notifier.bump("project.updated", slug)
+                    self._json(200, result)
+                except LookupError as exc:
+                    self._json(404, {"error": str(exc)})
+                except (TypeError, ValueError) as exc:
+                    self._json(400, {"error": str(exc)})
+                return
+            self._json(404, {"error": "Not found"})
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -2551,12 +2575,46 @@ def run_serve(argv: list[str]) -> int:
                         agents_dir.touch(caller, "list_projects")
                     self._json(200, {"projects": list_projects()})
                     return
+                if path == "/api/catalog":
+                    self._json(200, router.catalog())
+                    return
                 if path == "/api/overview":
                     caller = qs.get("agent", [""])[0].strip()
                     if caller:
                         agents_dir.touch(caller, "get_overview")
                     viewer = qs.get("viewer", ["deepak"])[0]
-                    self._json(200, dict(get_overview(viewer=viewer), instances=router.instances()))
+                    ov = get_overview(viewer=viewer)
+                    cat = router.catalog()
+                    reg_map = {p["slug"]: p for p in cat["projects"]}
+                    for p in ov["projects"]:
+                        meta = reg_map.get(p["slug"])
+                        if meta:
+                            p.update(
+                                {
+                                    "title": meta["title"],
+                                    "host": meta["host"],
+                                    "kind": meta["kind"],
+                                    "archived": meta["archived"],
+                                    "default_team": meta["default_team"],
+                                    "workspace_auth": meta["workspace_auth"],
+                                    "available": meta["available"],
+                                    "host_online": meta["host_online"],
+                                    "indicators": meta["indicators"],
+                                    "registered": True,
+                                }
+                            )
+                        else:
+                            p.setdefault("title", p["slug"])
+                            p.setdefault("registered", False)
+                    self._json(
+                        200,
+                        dict(
+                            ov,
+                            instances=router.instances(),
+                            hosts=cat["hosts"],
+                            discovered_count=len(cat["discovered"]),
+                        ),
+                    )
                     return
                 if path == "/api/devices":
                     if role != "admin":
@@ -2617,6 +2675,22 @@ def run_serve(argv: list[str]) -> int:
             if not role:
                 self._json(401, {"error": "Unauthorized"})
                 return
+            proj_match = re.fullmatch(r"/api/projects/([^/]+)", path)
+            if proj_match:
+                if role == "agent":
+                    self._json(403, {"error": "Human control access required"})
+                    return
+                try:
+                    slug = urllib.parse.unquote(proj_match.group(1))
+                    res = router.unregister_project(slug)
+                    # Preserve both host files and VPS project database on unregister;
+                    # permanent VPS data deletion is a separate explicit operation.
+                    if res["removed"]:
+                        notifier.bump("project.removed", slug)
+                    self._json(200 if res["removed"] else 404, res)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                return
             if role != "admin":
                 self._json(403, {"error": "Admin access required"})
                 return
@@ -2648,7 +2722,13 @@ def run_serve(argv: list[str]) -> int:
 
             heartbeat = re.fullmatch(r"/api/instances/([^/]+)/heartbeat", path)
             ack = re.fullmatch(r"/api/deliveries/([0-9]+)/ack", path)
-            if heartbeat or ack or path == "/api/instances/register":
+            host_catalog = re.fullmatch(r"/api/hosts/([^/]+)/catalog", path)
+            if (
+                heartbeat
+                or ack
+                or host_catalog
+                or path in ("/api/instances/register", "/api/hosts/register")
+            ):
                 try:
                     key = self._instance_key()
                     if heartbeat:
@@ -2656,13 +2736,27 @@ def run_serve(argv: list[str]) -> int:
                         if not router.authenticate(iid, key):
                             raise PermissionError
                         result = router.register(self._read_json(), iid)
+                        bump_ev = "instance.updated"
                     elif ack:
                         result = router.ack(int(ack[1]), key, self._read_json())
+                        bump_ev = "delivery.updated"
+                    elif host_catalog:
+                        hid = urllib.parse.unquote(host_catalog[1])
+                        if not router.authenticate_host(hid, key):
+                            raise PermissionError
+                        result = router.sync_host_catalog(hid, self._read_json())
+                        bump_ev = "catalog.updated"
+                    elif path == "/api/hosts/register":
+                        if not key or not hmac.compare_digest(key, token):
+                            raise PermissionError
+                        result = router.register_host(self._read_json())
+                        bump_ev = "catalog.updated"
                     else:
                         if not key or not hmac.compare_digest(key, token):
                             raise PermissionError
                         result = router.register(self._read_json())
-                    notifier.bump("delivery.updated" if ack else "instance.updated")
+                        bump_ev = "instance.updated"
+                    notifier.bump(bump_ev)
                     self._json(200, result)
                 except PermissionError:
                     self._json(401, {"error": "Unauthorized"})
@@ -2773,8 +2867,33 @@ def run_serve(argv: list[str]) -> int:
                     })
                     return
 
+                if path == "/api/projects/register":
+                    if role == "agent":
+                        raise PermissionError("Human control access required")
+                    res = router.register_project(body)
+                    with scoped_context(bus_dir=safe_project_dir(res["slug"])):
+                        init_db()
+                    notifier.bump("project.registered", res["slug"])
+                    self._json(201, res)
+                    return
+
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "projects":
                     slug, action = parts[2], parts[3]
+                    if action == "threads":
+                        if role == "agent":
+                            raise PermissionError("Human control access required")
+                        with scoped_context(bus_dir=safe_project_dir(slug)):
+                            init_db()
+                        try:
+                            res = router.create_thread(slug, body)
+                        except ValueError as exc:
+                            if str(exc) == "Thread already exists":
+                                self._json(409, {"error": str(exc)})
+                                return
+                            raise
+                        notifier.bump("policy.updated", slug)
+                        self._json(201, res)
+                        return
                     caller = str(body.get("agent", "deepak")).strip().lower() or "deepak"
                     aliases = set(body["aliases"]) if isinstance(body.get("aliases"), list) else set()
                     with scoped_context(bus_dir=safe_project_dir(slug), agent=caller, aliases=aliases):
@@ -2782,6 +2901,12 @@ def run_serve(argv: list[str]) -> int:
                         if action == "messages":
                             res = tool_post_message(body)
                             agents_dir.touch(caller, "post_message", slug)
+                            if caller == "deepak":
+                                router.ensure_room_seeded(
+                                    slug,
+                                    res["thread_id"],
+                                    title=str(body.get("thread_title") or ""),
+                                )
                             sync_after_post(slug)
                             notifier.bump("message.posted", slug)
                             self._json(200, res)

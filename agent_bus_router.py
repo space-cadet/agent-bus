@@ -18,8 +18,27 @@ DEFAULT = {
     "max_a2a_hops": 6,
 }
 MODES = ("auto", "ask", "manual")
+MEMBERSHIP_MODES = ("inherit", "custom", "all")
+PROJECT_KINDS = ("workspace", "discussion")
+WORKSPACE_MODES = ("chat_only", "read_only")
+POLICY_KEYS = set(DEFAULT.keys()) | {"title", "membership"}
 TTL = 90
+HOST_TTL = 180
 LEASE = 120
+
+
+def clean_title(value):
+    require(isinstance(value, str))
+    return " ".join(value.split())[:120]
+
+
+def slug_from_title(value):
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", str(value).strip().lower()).strip("-")
+    if not cleaned:
+        cleaned = f"proj-{secrets.token_hex(3)}"
+    if not cleaned[0].isalnum():
+        cleaned = "p-" + cleaned
+    return name(cleaned[:120])
 
 
 def require(ok, reason="Invalid request"):
@@ -47,6 +66,9 @@ class Router:
     def __init__(self, base, projects, mentions):
         self.base, self.mentions = base, mentions
         base.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.base / "routing.sqlite", timeout=10)) as init_c:
+            init_c.execute("PRAGMA busy_timeout=10000")
+            init_c.execute("PRAGMA journal_mode=WAL")
         with self.db() as c:
             c.executescript("""
             CREATE TABLE IF NOT EXISTS instances(
@@ -65,6 +87,17 @@ class Router:
             CREATE TABLE IF NOT EXISTS attempts(project TEXT, room TEXT, started REAL);
             CREATE INDEX IF NOT EXISTS rate ON attempts(project,room,started);
             CREATE INDEX IF NOT EXISTS queue ON deliveries(agent,state,id);
+            CREATE TABLE IF NOT EXISTS hosts(
+                id TEXT PRIMARY KEY, label TEXT, credential TEXT,
+                max_mode TEXT, seen REAL);
+            CREATE TABLE IF NOT EXISTS host_catalog(
+                host TEXT, slug TEXT, name TEXT, root_label TEXT, indicators TEXT,
+                available INTEGER, max_mode TEXT, updated REAL,
+                PRIMARY KEY(host,slug));
+            CREATE TABLE IF NOT EXISTS projects(
+                slug TEXT PRIMARY KEY, title TEXT, host TEXT, kind TEXT,
+                archived INTEGER, team TEXT, auth TEXT,
+                created REAL, updated REAL);
             """)
             # Establish the first installation boundary without waking historical chats.
             for project in projects:
@@ -78,10 +111,12 @@ class Router:
                     c.execute("INSERT INTO offsets VALUES(?,?)", (project, last))
 
     @contextmanager
-    def db(self):
+    def db(self, write=True):
         with closing(sqlite3.connect(self.base / "routing.sqlite", timeout=10)) as c, c:
             c.row_factory = sqlite3.Row
-            c.execute("BEGIN IMMEDIATE")
+            c.execute("PRAGMA busy_timeout=10000")
+            if write:
+                c.execute("BEGIN IMMEDIATE")
             yield c
 
     @contextmanager
@@ -93,11 +128,387 @@ class Router:
             yield m
 
     def authenticate(self, iid, token):
-        with self.db() as c:
+        with self.db(write=False) as c:
             row = c.execute(
                 "SELECT credential FROM instances WHERE id=?", (iid,)
             ).fetchone()
             return bool(row and hmac.compare_digest(row[0], digest(token)))
+
+    def register_host(self, data):
+        with self.db() as c:
+            hid = name(data["host_id"])
+            require(
+                not c.execute("SELECT 1 FROM hosts WHERE id=?", (hid,)).fetchone(),
+                "Host already enrolled; use its credential",
+            )
+            label = clean_title(str(data.get("label") or hid)) or hid
+            max_mode = str(data.get("max_mode") or "read_only")
+            require(max_mode in WORKSPACE_MODES, "Invalid host max_mode")
+            key = secrets.token_urlsafe(32)
+            c.execute(
+                "INSERT INTO hosts VALUES(?,?,?,?,?)",
+                (hid, label, digest(key), max_mode, time.time()),
+            )
+            return {"host_id": hid, "label": label, "max_mode": max_mode, "credential": key}
+
+    def authenticate_host(self, host_id, token):
+        if not token:
+            return False
+        with self.db(write=False) as c:
+            row = c.execute(
+                "SELECT credential FROM hosts WHERE id=?", (host_id,)
+            ).fetchone()
+            return bool(row and hmac.compare_digest(row[0], digest(token)))
+
+    def sync_host_catalog(self, host_id, data):
+        name(host_id)
+        projects = data.get("projects")
+        require(isinstance(projects, list), "projects must be a list")
+        max_mode = str(data.get("max_mode") or "read_only")
+        require(max_mode in WORKSPACE_MODES, "Invalid host max_mode")
+        now = time.time()
+        normalized = []
+        for entry in projects:
+            require(isinstance(entry, dict), "Invalid catalog entry")
+            slug = name(entry["slug"])
+            title = clean_title(str(entry.get("name") or slug)) or slug
+            root_label = clean_title(str(entry.get("root_label") or ""))[:40]
+            entry_mode = str(entry.get("max_mode") or max_mode)
+            require(entry_mode in WORKSPACE_MODES, "Invalid project max_mode")
+            indicators = entry.get("indicators") or {}
+            require(isinstance(indicators, dict), "Invalid indicators")
+            clean_ind = {
+                str(k)[:40]: bool(v)
+                for k, v in list(indicators.items())[:16]
+            }
+            available = 1 if entry.get("available") is True else 0
+            normalized.append((host_id, slug, title, root_label, json.dumps(clean_ind), available, entry_mode, now))
+        with self.db() as c:
+            row = c.execute("SELECT label FROM hosts WHERE id=?", (host_id,)).fetchone()
+            require(row is not None, "Unknown host")
+            label = clean_title(str(data.get("label") or row["label"])) or host_id
+            c.execute(
+                "UPDATE hosts SET label=?, max_mode=?, seen=? WHERE id=?",
+                (label, max_mode, now, host_id),
+            )
+            c.execute("DELETE FROM host_catalog WHERE host=?", (host_id,))
+            c.executemany(
+                "INSERT INTO host_catalog VALUES(?,?,?,?,?,?,?,?)",
+                normalized,
+            )
+        return {"ok": True, "host_id": host_id, "count": len(normalized)}
+
+    @staticmethod
+    def _host_online(seen, now=None):
+        now_t = time.time() if now is None else now
+        return (now_t - float(seen or 0)) < HOST_TTL
+
+    @classmethod
+    def _project_row_to_dict(cls, c, row, now=None):
+        if not row:
+            return None
+        now_t = time.time() if now is None else now
+        slug = row["slug"]
+        kind = row["kind"]
+        host = row["host"] or ""
+        team = json.loads(row["team"])
+        auth = json.loads(row["auth"])
+        available = True
+        host_online = True
+        indicators = {}
+        max_mode = "chat_only"
+        if kind == "workspace":
+            hrow = c.execute("SELECT label, max_mode, seen FROM hosts WHERE id=?", (host,)).fetchone()
+            crow = c.execute(
+                "SELECT name, indicators, available, max_mode FROM host_catalog WHERE host=? AND slug=?",
+                (host, slug),
+            ).fetchone()
+            host_online = bool(hrow and cls._host_online(hrow["seen"], now_t))
+            if crow:
+                indicators = json.loads(crow["indicators"])
+                max_mode = crow["max_mode"]
+                available = bool(crow["available"]) and host_online
+            else:
+                available = False
+                max_mode = hrow["max_mode"] if hrow else "read_only"
+        return {
+            "slug": slug,
+            "title": row["title"] or slug,
+            "host": host,
+            "kind": kind,
+            "archived": bool(row["archived"]),
+            "default_team": team,
+            "workspace_auth": auth,
+            "available": available,
+            "host_online": host_online,
+            "max_mode": max_mode,
+            "indicators": indicators,
+            "registered": True,
+            "created_at": row["created"],
+            "updated_at": row["updated"],
+        }
+
+    def get_project(self, slug):
+        name(slug)
+        with self.db(write=False) as c:
+            row = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
+            return self._project_row_to_dict(c, row)
+
+    def catalog(self):
+        now = time.time()
+        with self.db(write=False) as c:
+            hosts_map = {}
+            hosts_out = []
+            for h in c.execute("SELECT id, label, max_mode, seen FROM hosts ORDER BY id"):
+                age = int(max(0.0, now - float(h["seen"] or 0)))
+                online = self._host_online(h["seen"], now)
+                info = {
+                    "host_id": h["id"],
+                    "label": h["label"],
+                    "max_mode": h["max_mode"],
+                    "age_sec": age,
+                    "online": online,
+                }
+                hosts_map[h["id"]] = info
+                hosts_out.append(info)
+
+            reg_rows = list(c.execute("SELECT * FROM projects ORDER BY slug"))
+            reg_slugs = {r["slug"] for r in reg_rows}
+            projects_out = [self._project_row_to_dict(c, r, now) for r in reg_rows]
+
+            discovered_out = []
+            for d in c.execute("SELECT * FROM host_catalog ORDER BY host, slug"):
+                hinfo = hosts_map.get(d["host"], {})
+                host_online = bool(hinfo.get("online"))
+                discovered_out.append(
+                    {
+                        "host": d["host"],
+                        "host_label": hinfo.get("label", d["host"]),
+                        "slug": d["slug"],
+                        "name": d["name"],
+                        "root_label": d["root_label"] or "",
+                        "indicators": json.loads(d["indicators"]),
+                        "available": bool(d["available"]) and host_online,
+                        "dir_available": bool(d["available"]),
+                        "host_online": host_online,
+                        "max_mode": d["max_mode"],
+                        "registered": d["slug"] in reg_slugs,
+                    }
+                )
+            return {
+                "hosts": hosts_out,
+                "discovered": discovered_out,
+                "projects": projects_out,
+            }
+
+    @staticmethod
+    def _validate_team_and_auth(team, auth, kind, host_max_mode="read_only"):
+        require(isinstance(team, list), "default_team must be a list")
+        clean_team = []
+        for agent in team:
+            a = name(agent)
+            if a not in clean_team:
+                clean_team.append(a)
+        require(isinstance(auth, dict), "workspace_auth must be an object")
+        clean_auth = {}
+        for agent, mode in auth.items():
+            a = name(agent)
+            m = str(mode)
+            require(m in WORKSPACE_MODES, "Invalid workspace_auth mode")
+            if kind == "discussion" and m != "chat_only":
+                raise ValueError("Discussion-only projects cannot grant workspace access")
+            if m == "read_only" and host_max_mode == "chat_only":
+                raise ValueError("Host capability ceiling does not allow read_only")
+            clean_auth[a] = m
+        return clean_team, clean_auth
+
+    def register_project(self, data):
+        kind = str(data.get("kind") or "workspace")
+        require(kind in PROJECT_KINDS, "Invalid project kind")
+        now = time.time()
+        with self.db() as c:
+            if kind == "workspace":
+                slug = name(data["slug"])
+                req_host = data.get("host")
+                if req_host:
+                    req_host = name(req_host)
+                    crow = c.execute(
+                        "SELECT * FROM host_catalog WHERE host=? AND slug=?",
+                        (req_host, slug),
+                    ).fetchone()
+                else:
+                    crows = c.execute(
+                        "SELECT * FROM host_catalog WHERE slug=?", (slug,)
+                    ).fetchall()
+                    require(len(crows) <= 1, "Multiple hosts advertise this slug; specify host")
+                    crow = crows[0] if crows else None
+                require(crow is not None, "Workspace project not discovered by any host")
+                host = crow["host"]
+                title = clean_title(str(data.get("title") or crow["name"] or slug)) or slug
+                host_max = crow["max_mode"]
+                team = data.get("default_team", [])
+                raw_auth = data.get("workspace_auth")
+                if raw_auth is None:
+                    default_mode = "read_only" if host_max == "read_only" else "chat_only"
+                    raw_auth = {a: default_mode for a in (team if isinstance(team, list) else [])}
+                clean_team, clean_auth = self._validate_team_and_auth(team, raw_auth, kind, host_max)
+            else:
+                title = clean_title(str(data.get("title") or data.get("slug") or ""))
+                require(bool(title), "title is required")
+                slug = name(data["slug"]) if data.get("slug") else slug_from_title(title)
+                host = ""
+                team = data.get("default_team", [])
+                raw_auth = data.get("workspace_auth") or {}
+                clean_team, clean_auth = self._validate_team_and_auth(team, raw_auth, kind, "chat_only")
+            require(
+                not c.execute("SELECT 1 FROM projects WHERE slug=?", (slug,)).fetchone(),
+                "Project already registered",
+            )
+            c.execute(
+                "INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?)",
+                (slug, title, host, kind, 0, json.dumps(clean_team), json.dumps(clean_auth), now, now),
+            )
+            row = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
+            return self._project_row_to_dict(c, row, now)
+
+    def update_project(self, slug, patch):
+        name(slug)
+        require(isinstance(patch, dict))
+        allowed = {"title", "archived", "default_team", "workspace_auth"}
+        require(not patch.keys() - allowed, "Unknown project field")
+        now = time.time()
+        with self.db() as c:
+            row = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
+            if not row:
+                raise LookupError(f"Project not registered: {slug}")
+            title = row["title"]
+            archived = int(row["archived"])
+            team = json.loads(row["team"])
+            auth = json.loads(row["auth"])
+            host_max = "read_only"
+            if row["kind"] == "workspace":
+                crow = c.execute(
+                    "SELECT max_mode FROM host_catalog WHERE host=? AND slug=?",
+                    (row["host"], slug),
+                ).fetchone()
+                if crow:
+                    host_max = crow["max_mode"]
+            if "title" in patch:
+                title = clean_title(patch["title"])
+                require(bool(title), "title cannot be empty")
+            if "archived" in patch:
+                require(type(patch["archived"]) is bool, "archived must be boolean")
+                archived = 1 if patch["archived"] else 0
+            if "default_team" in patch:
+                team = patch["default_team"]
+            if "workspace_auth" in patch:
+                auth = patch["workspace_auth"]
+            clean_team, clean_auth = self._validate_team_and_auth(team, auth, row["kind"], host_max)
+            c.execute(
+                "UPDATE projects SET title=?, archived=?, team=?, auth=?, updated=? WHERE slug=?",
+                (title, archived, json.dumps(clean_team), json.dumps(clean_auth), now, slug),
+            )
+            updated = c.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
+            return self._project_row_to_dict(c, updated, now)
+
+    def unregister_project(self, slug):
+        name(slug)
+        with self.db() as c:
+            cur = c.execute("DELETE FROM projects WHERE slug=?", (slug,))
+            return {"ok": True, "slug": slug, "removed": cur.rowcount > 0, "files_untouched": True}
+
+    @staticmethod
+    def _build_room_policy(is_registered, data=None):
+        data = data or {}
+        policy = dict(DEFAULT)
+        policy["title"] = clean_title(str(data.get("title") or ""))
+        policy["autonomy"] = data.get("autonomy", "auto")
+        require(policy["autonomy"] in MODES)
+        membership = data.get("membership")
+        if membership is None:
+            if "participants" in data:
+                # Explicitly passing `participants` (including `[]`) selects custom membership.
+                membership = "custom"
+            else:
+                membership = "inherit" if is_registered else "all"
+        require(membership in MEMBERSHIP_MODES, "Invalid membership mode")
+        policy["membership"] = membership
+        if "participants" in data:
+            require(isinstance(data["participants"], list))
+            policy["participants"] = [name(a) for a in data["participants"]]
+        else:
+            policy["participants"] = []
+        return policy
+
+    def _thread_has_messages(self, project, room):
+        db_path = self.base / project / "bus.sqlite"
+        if not db_path.is_file():
+            return False
+        with self.messages(project) as m:
+            return bool(
+                m.execute(
+                    "SELECT 1 FROM messages WHERE thread_id=? LIMIT 1", (room,)
+                ).fetchone()
+            )
+
+    def create_thread(self, project, data):
+        name(project)
+        require(isinstance(data, dict))
+        tid = name(data["thread_id"]) if data.get("thread_id") else f"chat-{secrets.token_hex(4)}"
+        with self.db() as c:
+            if self.has_explicit_policy(c, project, tid) or self._thread_has_messages(project, tid):
+                raise ValueError("Thread already exists")
+            is_reg = bool(c.execute("SELECT 1 FROM projects WHERE slug=?", (project,)).fetchone())
+            policy = self._build_room_policy(is_reg, data)
+            c.execute(
+                "INSERT INTO policies VALUES(?,?,?)",
+                (project, tid, json.dumps(policy)),
+            )
+            return {"project": project, "thread_id": tid, "policy": policy}
+
+    def ensure_room_seeded(self, project, room, title=""):
+        name(project)
+        name(room)
+        with self.db() as c:
+            if self.has_explicit_policy(c, project, room):
+                return False
+            if not c.execute("SELECT 1 FROM projects WHERE slug=?", (project,)).fetchone():
+                return False
+            policy = self._build_room_policy(True, {"title": title})
+            c.execute(
+                "INSERT INTO policies VALUES(?,?,?)",
+                (project, room, json.dumps(policy)),
+            )
+            return True
+
+    @staticmethod
+    def _effective_members(c, project, policy, eligible_agents):
+        mode = policy.get("membership")
+        if mode == "inherit":
+            row = c.execute("SELECT team FROM projects WHERE slug=?", (project,)).fetchone()
+            return set(json.loads(row["team"])) if row else set()
+        if mode == "custom":
+            return set(policy.get("participants") or [])
+        if mode == "all":
+            return set(eligible_agents)
+        # Legacy policy rows without explicit `membership` preserve original behavior.
+        participants = policy.get("participants") or []
+        return set(participants) if participants else set(eligible_agents)
+
+    @staticmethod
+    def _workspace_access_for(c, project, agent, host):
+        row = c.execute(
+            "SELECT kind, host, auth FROM projects WHERE slug=?", (project,)
+        ).fetchone()
+        if not row:
+            return None
+        if row["kind"] != "workspace":
+            return "chat_only"
+        # Bind workspace authorization strictly to the project's registered host.
+        if not row["host"] or row["host"] != host:
+            return "chat_only"
+        auth = json.loads(row["auth"])
+        return auth.get(agent, "chat_only")
 
     def register(self, data, iid=None):
         with self.db() as c:
@@ -198,7 +609,7 @@ class Router:
             )
 
     def instances(self):
-        with self.db() as c:
+        with self.db(write=False) as c:
             return list(self.roster(c))
 
     @staticmethod
@@ -231,7 +642,7 @@ class Router:
         with self.db() as c:
             policy = self.policy(c, project, room)
             if patch is not None:
-                require(not patch.keys() - DEFAULT.keys())
+                require(not patch.keys() - POLICY_KEYS)
                 policy.update(patch)
                 require(
                     policy["autonomy"] in MODES
@@ -242,6 +653,13 @@ class Router:
                 require(isinstance(policy["participants"], list))
                 for agent in policy["participants"]:
                     name(agent)
+                if "title" in policy:
+                    policy["title"] = clean_title(policy["title"])
+                if "membership" in policy and policy["membership"] is not None:
+                    require(
+                        policy["membership"] in MEMBERSHIP_MODES,
+                        "Invalid membership mode",
+                    )
                 c.execute(
                     "INSERT OR REPLACE INTO policies VALUES(?,?,?)",
                     (project, room, json.dumps(policy)),
@@ -301,11 +719,12 @@ class Router:
                     self.mentions(msg["body"])
                 )
                 explicit_policy = self.has_explicit_policy(c, project, room)
-                members = set(policy["participants"]) or (
+                eligible = (
                     explicit_agents | wildcard_agents
                     if explicit_policy
                     else explicit_agents
                 )
+                members = self._effective_members(c, project, policy, eligible)
                 if (
                     "all" in targets
                     and sender == "deepak"
@@ -367,9 +786,10 @@ class Router:
                 policy = self.policy(c, project, room)
                 if not explicit and not self.has_explicit_policy(c, project, room):
                     continue
-                if policy["autonomy"] != "auto" or (
-                    policy["participants"] and r["agent"] not in policy["participants"]
-                ):
+                if policy["autonomy"] != "auto":
+                    continue
+                members = self._effective_members(c, project, policy, {r["agent"]})
+                if r["agent"] not in members:
                     continue
                 if r["hops"] > policy["max_a2a_hops"]:
                     c.execute(
@@ -405,7 +825,7 @@ class Router:
                     "UPDATE deliveries SET owner=?,lease=?,expires=?,state='sent',updated=? WHERE id=?",
                     (iid, lease, now + LEASE, now, r["id"]),
                 )
-                return dict(
+                payload = dict(
                     delivery_id=r["id"],
                     lease_id=lease,
                     lease_expires_at=now + LEASE,
@@ -419,6 +839,12 @@ class Router:
                     in_reply_to=r["parent"],
                     **{"from": r["sender"]},
                 )
+                ws_access = self._workspace_access_for(
+                    c, project, r["agent"], info["host"]
+                )
+                if ws_access is not None:
+                    payload["workspace_access"] = ws_access
+                return payload
 
     def ack(self, did, token, body):
         with self.db() as c:
@@ -470,11 +896,47 @@ class Router:
     def board(self, board):
         project = board["project"]
         self.sync(project)
-        with self.db() as c:
+        with self.db(write=False) as c:
+            row = c.execute("SELECT * FROM projects WHERE slug=?", (project,)).fetchone()
+            board["project_meta"] = self._project_row_to_dict(c, row)
+            roster = list(self.roster(c))
+            eligible = {
+                i["agent"]
+                for i in roster
+                if project in i["projects"] or "*" in i["projects"]
+            }
             policies = board["thread_policies"] = {}
+            seen_rooms = set()
             for thread in board["threads"]:
                 room = thread["thread_id"]
-                thread["policy"] = policies[room] = self.policy(c, project, room)
+                seen_rooms.add(room)
+                pol = self.policy(c, project, room)
+                thread["policy"] = policies[room] = pol
+                thread["title"] = pol.get("title") or ""
+                thread["effective_participants"] = sorted(
+                    self._effective_members(c, project, pol, eligible)
+                )
+            for prow in c.execute(
+                "SELECT room, data FROM policies WHERE project=? ORDER BY room",
+                (project,),
+            ):
+                room = prow["room"]
+                if room in seen_rooms:
+                    continue
+                pol = json.loads(prow["data"])
+                policies[room] = pol
+                board["threads"].append(
+                    {
+                        "thread_id": room,
+                        "title": pol.get("title") or "",
+                        "message_count": 0,
+                        "last_activity": "",
+                        "policy": pol,
+                        "effective_participants": sorted(
+                            self._effective_members(c, project, pol, eligible)
+                        ),
+                    }
+                )
             for msg in board["messages"]:
                 msg["deliveries"] = [
                     dict(row)

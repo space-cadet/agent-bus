@@ -130,12 +130,39 @@ class BridgeHelpersTests(unittest.TestCase):
             self.assertIsNone(bridge.resolve_workspace(cfg, "agent-bus"))
             self.assertEqual(
                 bridge.resolve_workspace(cfg, "thermal-intertwiners"),
-                {"path": str(repo), "mode": "read_only"},
+                {"path": str(repo), "mode": "read_only", "source": "local"},
             )
             self.assertEqual(
                 bridge.resolve_workspace(cfg, "shorthand"),
-                {"path": str(repo), "mode": "read_only"},
+                {"path": str(repo), "mode": "read_only", "source": "local"},
             )
+            # Explicit VPS chat_only overrides local mapping
+            self.assertIsNone(
+                bridge.resolve_workspace(cfg, "thermal-intertwiners", vps_access="chat_only")
+            )
+            # Shared registry is only granted when VPS authorizes read_only
+            shared = {
+                "max_mode": "read_only",
+                "projects": {
+                    "timesarrow": {"path": str(repo), "available": True, "max_mode": "read_only"},
+                    "offline-proj": {"path": str(repo), "available": False, "max_mode": "read_only"},
+                    "capped-proj": {"path": str(repo), "available": True, "max_mode": "chat_only"},
+                },
+            }
+            self.assertIsNone(
+                bridge.resolve_workspace({}, "timesarrow", vps_access=None, shared_registry=shared)
+            )
+            self.assertEqual(
+                bridge.resolve_workspace({}, "timesarrow", vps_access="read_only", shared_registry=shared),
+                {"path": str(repo), "mode": "read_only", "source": "shared"},
+            )
+            self.assertIsNone(
+                bridge.resolve_workspace({}, "capped-proj", vps_access="read_only", shared_registry=shared)
+            )
+            with self.assertRaises(bridge.WorkspaceUnavailableError):
+                bridge.resolve_workspace({}, "offline-proj", vps_access="read_only", shared_registry=shared)
+            with self.assertRaises(bridge.WorkspaceUnavailableError):
+                bridge.resolve_workspace({}, "unknown-proj", vps_access="read_only", shared_registry=shared)
             with self.assertRaises(ValueError):
                 bridge.resolve_workspace(
                     {"project_workspaces": {"p": {"path": str(repo), "mode": "write"}}},
@@ -315,11 +342,19 @@ class BridgeHelpersTests(unittest.TestCase):
         )
         self.assertEqual(
             bridge.sanitize_adapter_error(RuntimeError("Headless tool permission denied (agy-fast_fast/batch_search)")),
-            "Headless tool permission denied (agy-fast_fast/batch_search)",
+            "Headless tool permission denied",
         )
         self.assertEqual(
-            bridge.sanitize_adapter_error(RuntimeError("agy failed: cannot open /Users/deepak/secret.txt")),
-            "agy failed: cannot open <path>",
+            bridge.sanitize_adapter_error(RuntimeError("agy failed: secret token xyz /Users/deepak/secret.txt")),
+            "Headless Antigravity adapter failed",
+        )
+        self.assertEqual(
+            bridge.sanitize_adapter_error(RuntimeError("adapter exited 1")),
+            "Adapter exited with status 1",
+        )
+        self.assertEqual(
+            bridge.sanitize_adapter_error(RuntimeError("adapter exited 1 (authentication expired)")),
+            "Adapter authentication expired",
         )
         self.assertEqual(
             bridge.sanitize_adapter_error(RuntimeError("internal traceback detail")),
@@ -425,7 +460,10 @@ class BridgeHandleTests(unittest.TestCase):
 
             with patch.object(bridge, "run_command", side_effect=fake_run):
                 self.assertTrue(b.handle(self._event("d1", 1, agent="codex", target="codex-ephemeral")))
-                self.assertEqual(b.state["sessions"]["agent-bus/r1"], {"driver": "codex", "id": "codex-thr-42"})
+                self.assertEqual(
+                    b.state["sessions"]["agent-bus/r1"],
+                    {"driver": "codex", "id": "codex-thr-42", "workspace_path": "", "workspace_mode": "chat_only"},
+                )
                 bus.rows.append(make_msg(3, "deepak", "codex", "second"))
                 self.assertTrue(b.handle(self._event("d2", 3, agent="codex", target="codex-ephemeral")))
                 self.assertIn("resume", calls[1][0])
@@ -460,7 +498,10 @@ class BridgeHandleTests(unittest.TestCase):
 
             with patch.object(bridge, "run_command", side_effect=fake_run):
                 self.assertTrue(b.handle(self._event("d1", 1, agent="neon", target="neon-persistent")))
-                self.assertEqual(b.state["sessions"]["agent-bus/r1"], {"driver": "agy", "id": "agy-conv-77"})
+                self.assertEqual(
+                    b.state["sessions"]["agent-bus/r1"],
+                    {"driver": "agy", "id": "agy-conv-77", "workspace_path": "", "workspace_mode": "chat_only"},
+                )
                 bus.rows.append(make_msg(3, "deepak", "neon", "second"))
                 self.assertTrue(b.handle(self._event("d2", 3, agent="neon", target="neon-persistent")))
                 self.assertIn("--conversation", calls[1][0])
@@ -490,7 +531,7 @@ class BridgeHandleTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Empty agy reply"):
                     b.handle(self._event("d1", 1, agent="neon", target="neon-persistent"))
             self.assertNotIn("agent-bus/r1", b.state.get("sessions", {}))
-            self.assertEqual(acks[-1][1]["error"], "Empty agy reply")
+            self.assertEqual(acks[-1][1]["error"], "Adapter returned an empty reply")
 
             oversized_stream = "\n".join([
                 json.dumps({"event": "init", "conversation_id": "agy-conv-big"}),
@@ -520,6 +561,80 @@ class BridgeHandleTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Invalid reply"):
                     b.handle(self._event("d1", 1, agent="codex", target="codex-ephemeral"))
             self.assertNotIn("agent-bus/r1", b.state.get("sessions", {}))
+
+    def test_session_auto_invalidates_on_workspace_permission_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "TimesArrow"
+            repo.mkdir()
+            ws_file = root / "workspaces.json"
+            ws_file.write_text(json.dumps({
+                "version": 1,
+                "host_id": "mac1",
+                "max_mode": "read_only",
+                "projects": {
+                    "timesarrow": {"path": str(repo), "available": True, "max_mode": "read_only"}
+                },
+            }))
+            cfg = {
+                "mode": "reply",
+                "session_driver": "codex",
+                "workspaces_file": str(ws_file),
+                "senders": ["deepak", "codex"],
+                "command": ["codex", "exec", "--sandbox", "read-only", "-"],
+                "registration": {
+                    "agent": "codex",
+                    "instance_id": "codex@mac:room1",
+                    "conversations": [],
+                    "project_defaults": {"*": "codex-ephemeral"},
+                },
+            }
+            rows = [make_msg(1, "deepak", "codex", "chat only turn")]
+            b, bus, _ = self._make_bridge(tmp, cfg, rows)
+            calls = []
+
+            def fake_run(argv, prompt, timeout, cwd=None):
+                calls.append((argv, cwd))
+                sid = f"codex-thr-{len(calls)}"
+                return "\n".join([
+                    json.dumps({"type": "thread.started", "thread_id": sid}),
+                    json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": f"reply {len(calls)}"}}),
+                ])
+
+            def ev(did, mid, ws_access):
+                e = self._event(did, mid, agent="codex", target="codex-ephemeral", room="sec10")
+                e["project"] = "timesarrow"
+                e["workspace_access"] = ws_access
+                return e
+
+            with patch.object(bridge, "run_command", side_effect=fake_run):
+                # 1. Start in chat_only mode
+                self.assertTrue(b.handle(ev("d1", 1, "chat_only")))
+                self.assertNotIn("resume", calls[0][0])
+                self.assertNotEqual(calls[0][1], repo)
+                self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["workspace_mode"], "chat_only")
+
+                # 2. Grant read_only -> session must invalidate and start fresh in repo cwd
+                bus.rows.append(make_msg(2, "deepak", "codex", "read repo"))
+                self.assertTrue(b.handle(ev("d2", 2, "read_only")))
+                self.assertNotIn("resume", calls[1][0])
+                self.assertEqual(calls[1][1], repo)
+                self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["id"], "codex-thr-2")
+                self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["workspace_mode"], "read_only")
+
+                # 3. Same read_only permission -> resumes codex-thr-2
+                bus.rows.append(make_msg(3, "deepak", "codex", "follow up"))
+                self.assertTrue(b.handle(ev("d3", 3, "read_only")))
+                self.assertIn("resume", calls[2][0])
+                self.assertIn("codex-thr-2", calls[2][0])
+
+                # 4. Revoke back to chat_only -> session must invalidate and drop repo cwd
+                bus.rows.append(make_msg(4, "deepak", "codex", "revoked"))
+                self.assertTrue(b.handle(ev("d4", 4, "chat_only")))
+                self.assertNotIn("resume", calls[3][0])
+                self.assertNotEqual(calls[3][1], repo)
+                self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["id"], "codex-thr-4")
+                self.assertEqual(b.state["sessions"]["timesarrow/sec10"]["workspace_mode"], "chat_only")
 
     def test_pending_clears_after_failure_and_blocks_duplicate_crash_guard(self):
         cfg = {

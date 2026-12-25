@@ -5,7 +5,7 @@
 | ID | Title | Status | Priority | Updated | Details |
 |----|-------|--------|----------|---------|---------|
 | T1 | Agent Bus v1.2 & VPS Control Station | completed | HIGH | 2026-12-17 12:09:33 GMT+5:30 | [Details](tasks/T1.md) |
-| T10 | Host Project Discovery, Workspace Registry & Team Policies | pending | HIGH | 2026-12-25 15:27:20 GMT+5:30 | [Details](tasks/T10.md) |
+| T10 | Host Project Discovery, Workspace Registry & Team Policies | in_progress | HIGH | 2026-12-25 16:11:46 GMT+5:30 | [Details](tasks/T10.md) |
 | T11 | Remote Workspace Web Hub & Android Client (Release 1) | pending | HIGH | 2026-12-25 15:27:20 GMT+5:30 | [Details](tasks/T11.md) |
 | T2 | Agent Bus v2.0 Control Hub, Android App & Global MCP | completed | HIGH | 2026-12-21 12:27:01 GMT+5:30 | [Details](tasks/T2.md) |
 | T3 | Android Composer & Widget Parity | completed | MEDIUM | 2026-12-22 11:20:41 GMT+5:30 | [Details](tasks/T3.md) |
