@@ -1,6 +1,9 @@
 # Edit History — Agent Bus
 
-*Last Updated: 2026-12-29 15:52:20 IST*
+*Last Updated: 2026-12-30 03:23:31 IST*
+
+## 2026-12-30
+- **03:23 IST (T14, T11):** Audited live Hub failure on `periapsis / shuttle-dock-087` (duplicate `neon` lock, silent 180s timeout, unvalidated `to="gemini"` / missing directory tool), locked all 9 `/grill-me` v3 decisions in `v3-architecture-spec.md`, updated knowledge docs, paused `T11` (`T11d` folded into `T14`), and synced both Memory Banks. See [edits/2026-12-30/2026-12-30-0323-T14.md](edits/2026-12-30/2026-12-30-0323-T14.md).
 
 ## 2026-12-29
 - **15:52 IST (T13):** Added secret-free agent telemetry (activity, models, quotas across Codex/AGY/Claude/Dot), owner-only native App Chats control (`codex`, `agy-desktop` via `SessionStart` hook, `agy-cli`, `claude`) with `transcript.jsonl` reading, Web Hub (`hub.css?v=13`, `hub.js?v=17`) and Android (`Apps` tab + `AppChatActivity`) Markdown+KaTeX views and local caching; deployed to VPS, restarted LaunchAgents, installed APK, and synced both Memory Banks. See [edits/2026-12-29/2026-12-29-1552-T13.md](edits/2026-12-29/2026-12-29-1552-T13.md).

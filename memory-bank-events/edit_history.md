@@ -2,6 +2,11 @@
 
 # Edit History
 
+- **2026-12-30 03:21:56 GMT+5:30** (night) [T14]: Audited live Hub failure in periapsis/shuttle-dock-087 (duplicate neon AGENT_BUS_BRIDGE_CONFIG lock crash-loop, silent 180s read_write timeout, unvalidated to='gemini' accepted with 200 OK), completed /grill-me locking all 9 v3 architecture decisions, created v3-architecture-spec.md, updated activeContext.md, remote-workspace-roadmap.md, and chat-identity-and-lifecycle.md, and paused T11 with T11d folded into T14 cutover verification.
+  - Modified: `memory-bank/activeContext.md`
+  - Modified: `memory-bank/implementation-details/chat-identity-and-lifecycle.md`
+  - Modified: `memory-bank/implementation-details/remote-workspace-roadmap.md`
+  - Created: `memory-bank/implementation-details/v3-architecture-spec.md`
 - **2026-12-29 15:05:02 GMT+5:30** (afternoon) [T13]: Implemented secret-free agent telemetry (activity, last_turn, Codex app-server & AGY CLI/usage quotas, Claude cached catalog/stats, Dotmail 31m wake cooldown) and owner-only native App Chats control (codex, agy-desktop via SessionStart hook + 0600 file, agy-cli, claude) with transcript.jsonl reading, read_only defaults clamped to host max_mode, upgraded Android Agents cards & full-screen Markdown+KaTeX AppChatActivity, Web Hub appendMarkdown() + KaTeX bubbles, and client-side transcript caching on both. Deployed to VPS (rollout-20261227-telemetry/, rollout-20261229-appchats/; hub.css?v=13, hub.js?v=17), restarted Mac LaunchAgents, verified 82 synced chats and live 4-agent telemetry, and installed updated APK on phone. Switched direct SSH to ~/.ssh/id_ed25519_2027.
   - Modified: `agent_bus_bridge.py`
   - Modified: `agent_bus_host.py`

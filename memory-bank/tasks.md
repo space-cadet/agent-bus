@@ -1,11 +1,13 @@
 # Tasks — Agent Bus
 
-*Last Updated: 2026-12-29 15:52:20 IST*
+*Last Updated: 2026-12-30 03:23:31 IST*
 
 ## Active Tasks
 
 | ID | Title | Status | Priority | Started | Updated | Details |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| T14 | Agent Bus v3 Control Plane, Unified Storage & Resilient Workers | Pending | HIGH | 2026-12-30 | 2026-12-30 | [tasks/T14.md](tasks/T14.md) — v3 backend/worker rewrite spec locked |
+| T11 | Remote Workspace Web Hub & Android Client (Release 1) | Paused | HIGH | 2026-12-25 | 2026-12-30 | `T11a`–`T11c` deployed; `T11d` *TimesArrow* E2E folded into `T14` cutover verification |
 | T3 | Android Composer & Widget Parity | Pending | MEDIUM | 2026-12-21 | 2026-12-21 | `T3a`: To dropdown & `@mention` autocomplete in `ProjectActivity`; `T3b`: `connected_agents` & `needs_input` badge on widget |
 | T4 | Per-Agent Authentication & Token Scoping | Pending | MEDIUM | 2026-12-21 | 2026-12-21 | `T4a`: SHA-256 agent token registry + sender binding; `T4b`: hub UI management |
 | T5 | Image & File Attachments | Pending | LOW | 2026-12-21 | 2026-12-21 | `T5a`: Authenticated upload/download API; `T5b`: hub & Android picker/preview |

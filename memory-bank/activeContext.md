@@ -1,6 +1,6 @@
 # Active Context — Agent Bus
 
-*Updated: 2026-12-25 20:38:00 IST*
+*Updated: 2026-12-30 03:20:00 IST*
 
 Current focus, task states, recent work and next steps are owned by the event
 store in `memory-bank-events/`. Load its generated
@@ -76,6 +76,21 @@ store in `memory-bank-events/`. Load its generated
   `~/.agent-bus/agy-desktop.json` so standalone LaunchAgents pick up ephemeral
   address/CSRF rotations after Desktop restarts. See
   [agent-telemetry-and-app-chats.md](implementation-details/agent-telemetry-and-app-chats.md).
+- **v3 backend & worker rewrite direction (`T14`, 2026-12-30):** Targeted
+  rewrite of the Python control plane and worker core (`agent_bus/`): FastAPI +
+  Uvicorn + Pydantic v2 + unified `hub.sqlite` (WAL, `FTS5`, ULID IDs + per-chat
+  `seq`, lossless SHA-256 migrator); strict canonical IDs on the wire with
+  auth/membership check (`403`) before room-scoped `400` recipient hints and
+  least-privilege agent read visibility; generous resilient job leases (24h queue
+  TTL, 90s renewable lease, 10m/30m caps, error-class recovery, thread
+  `system_event` on deferral/failure); separate `launchd` LaunchAgents with
+  pluggable drivers and strictly stateless stdlib MCP (removing
+  `AGENT_BUS_BRIDGE_CONFIG`); 3 permission tiers in v3.0; and `/api/v2/` + thin
+  `compat_v1.py` shim for zero-downtime Android/Web Hub cutover (folding `T11d`
+  E2E verification into `T14`). Note: live v2 currently still has
+  `AGENT_BUS_BRIDGE_CONFIG` in `~/.gemini/antigravity/mcp_config.json`, causing
+  `dev.agentbus.neon.agent-bus` to crash-loop on `fcntl.flock` (pre-step fix).
+  See [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
 
 See [authentication](implementation-details/agent-authentication.md),
 [routing](implementation-details/vps-instance-routing.md),
@@ -83,7 +98,8 @@ See [authentication](implementation-details/agent-authentication.md),
 [Android Hub & pairing](implementation-details/android-hub-and-pairing.md),
 [Dotmail email wake](implementation-details/dotmail-email-wake.md),
 [agent-native onboarding](implementation-details/agent-native-onboarding.md),
-[Claude worker](implementation-details/claude-persistent-bridge.md), and
+[Claude worker](implementation-details/claude-persistent-bridge.md),
+[v3 Architecture Spec](implementation-details/v3-architecture-spec.md), and
 [Remote Workspace Roadmap](implementation-details/remote-workspace-roadmap.md)
 for contracts, roadmap phases, and operational details. Credentials and private
 adapter configuration stay outside Git.

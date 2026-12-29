@@ -1,6 +1,6 @@
 # Chat Identity, Standalone Chats & Lifecycle (`T6`)
 
-*Updated: 2026-12-25 15:30:00 IST*
+*Updated: 2026-12-30 03:20:00 IST*
 
 Broad feature specification for everyday conversation management, standalone chats, chat moves, unified inbox/search, and user-triggered agent context reset (`T6`, Phase 6).
 
@@ -24,6 +24,8 @@ Chat
 **Trade-off to decide at `T6a`:**
 - **Option 1 (Decoupled global `chat_id` store):** Eliminates message-ID/ref/cursor remapping on chat moves and makes multi-project discussions (e.g., comparing *Thermal Intertwiners* and *TimesArrow* in one chat) straightforward later, while keeping MCP compatibility shims for `list_threads(project=...)` / `read_thread(...)`.
 - **Option 2 (Internal `_chats` project + copy/remap move):** Preserves untouched per-project `bus.sqlite` files, but moving a chat requires atomic ID remapping of `a2a:reply:<id>`/`a2a:from:<id>`, advancing `routing.sqlite` cursors past imported rows (to prevent replay storms), tombstoning the old thread, and resetting CLI sessions.
+
+**Decision (2026-12-30 — `T14`):** Option 1 (decoupled global `chat_id` store) is chosen and implemented by the unified `hub.sqlite` schema (`ULID` `chat_id`/`message_id`, per-chat `seq`, `FTS5`, `chat_members.session_epoch`, and `compat_v1.py`) specified in [v3-architecture-spec.md](v3-architecture-spec.md).
 
 ## 2. Everyday Chat Lifecycle & Standalone Chats (`T6b`, `T6c`)
 
