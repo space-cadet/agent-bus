@@ -2,33 +2,33 @@
 
 # Session Cache
 
-- **Events Applied**: 144
-- **Tasks Tracked**: 12
-- **Edits Recorded**: 30
+- **Events Applied**: 150
+- **Tasks Tracked**: 13
+- **Edits Recorded**: 31
 - **Unresolved Conflicts**: 0
-- **Latest Session File**: [sessions/2026-12-25-evening.md](sessions/2026-12-25-evening.md)
-- **Current Focus Task**: T5
-- **Latest Activity**: 2026-12-25 20:38:42 GMT+5:30 [T5] — Refreshed core knowledge-layer docs (activeContext.md, systemPatterns.md, remote-workspace-roadmap.md, techContext.md) to reflect T11 permissions/revocation/concurrency hardening, resilient Android WebView rendering, 210s Mac adapter timeouts, live T5c room-aware Emmy rollout (#118->#119), and T12 agent-native onboarding.
+- **Latest Session File**: [sessions/2026-12-29-afternoon.md](sessions/2026-12-29-afternoon.md)
+- **Current Focus Task**: T13
+- **Latest Activity**: 2026-12-29 15:05:02 GMT+5:30 [T13] — Implemented secret-free agent telemetry (activity, last_turn, Codex app-server & AGY CLI/usage quotas, Claude cached catalog/stats, Dotmail 31m wake cooldown) and owner-only native App Chats control (codex, agy-desktop via SessionStart hook + 0600 file, agy-cli, claude) with transcript.jsonl reading, read_only defaults clamped to host max_mode, upgraded Android Agents cards & full-screen Markdown+KaTeX AppChatActivity, Web Hub appendMarkdown() + KaTeX bubbles, and client-side transcript caching on both. Deployed to VPS (rollout-20261227-telemetry/, rollout-20261229-appchats/; hub.css?v=13, hub.js?v=17), restarted Mac LaunchAgents, verified 82 synced chats and live 4-agent telemetry, and installed updated APK on phone. Switched direct SSH to ~/.ssh/id_ed25519_2027.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-25 20:38:42 GMT+5:30
-- **Summary**: All 4 agents (claude, codex, neon, dot/Emmy) verified live in thermal-intertwiners/chat-248d7e6e (#114-#119); Android rendering, T11 hardening, side-by-side checkboxes, and T5c room-aware dotmail are live and documented across both T31 events and knowledge-layer docs.
+- **Recorded**: 2026-12-29 15:05:02 GMT+5:30
+- **Summary**: T13 telemetry and native App Chats control (with AGY Desktop SessionStart hook workaround, Markdown+KaTeX chat views, and local caching on Web Hub + Android) are deployed, live-verified, installed on phone, and documented in memory-bank/implementation-details/agent-telemetry-and-app-chats.md. Uncommitted working tree ready for commit.
 
 ### Next
 
-- Commit updated knowledge docs and T5c verification Memory Bank events when authorized.
-- Complete T11d TimesArrow E2E acceptance test and close T11.
-- Proceed to T5a/T5b/T5d (attachments & mediated cloud reads) or T12 (agent-native onboarding installer).
+- Commit T13 code, tests, and Memory Bank updates when authorized.
+- Renew Claude Code subscription (403 oauth_not_allowed_for_organization) to restore live Claude turns and quotas.
+- Complete T11d TimesArrow E2E acceptance test or continue T5a/T5b/T5d and T12.
 
 ### References
 
-- `memory-bank/activeContext.md`
-- `memory-bank/systemPatterns.md`
+- `memory-bank/implementation-details/agent-telemetry-and-app-chats.md`
+- `memory-bank/implementation-details/vps-instance-routing.md`
+- `memory-bank/implementation-details/host-workspace-and-teams.md`
+- `memory-bank/implementation-details/android-hub-and-pairing.md`
 - `memory-bank/techContext.md`
-- `memory-bank/implementation-details/dotmail-email-wake.md`
-- `memory-bank/implementation-details/remote-workspace-roadmap.md`
-- `memory-bank/implementation-details/agent-native-onboarding.md`
+- `memory-bank/activeContext.md`
 
 ## Active Tasks
 

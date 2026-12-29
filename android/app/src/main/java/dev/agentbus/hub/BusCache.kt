@@ -151,8 +151,48 @@ object BusCache {
                             online = o.optBoolean("online", st != "offline"),
                             wakeMode = caps?.optString("wake_mode").orEmpty(),
                             autonomy = o.optString("autonomy"),
+                            state = st,
+                            ageSec = o.optInt("age_sec", 0),
+                            activity = parseAgentActivity(o.optJSONObject("activity")),
+                            lastTurn = parseAgentLastTurn(o.optJSONObject("last_turn")),
+                            telemetry = parseAgentTelemetry(o.optJSONObject("telemetry")),
                         )
                     )
+                }
+            }
+        }
+
+        val adArr = root.optJSONArray("active_deliveries")
+        val activeDeliveries = buildList {
+            if (adArr != null) {
+                for (i in 0 until adArr.length()) {
+                    val o = adArr.optJSONObject(i) ?: continue
+                    add(
+                        ActiveDelivery(
+                            deliveryId = o.optInt("delivery_id"),
+                            project = o.optString("project"),
+                            threadId = o.optString("thread_id"),
+                            messageId = o.optInt("message_id"),
+                            sender = o.optString("sender"),
+                            agent = o.optString("agent"),
+                            instanceId = o.optString("instance_id"),
+                            state = o.optString("state"),
+                            workspaceAccess = o.optString("workspace_access"),
+                            updatedAt = o.optDouble("updated_at", 0.0),
+                        )
+                    )
+                }
+            }
+        }
+
+        val qObj = root.optJSONObject("queued_by_agent")
+        val queuedByAgent = buildMap {
+            if (qObj != null) {
+                val it = qObj.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val v = qObj.optInt(k, 0)
+                    if (v > 0) put(k, v)
                 }
             }
         }
@@ -169,9 +209,257 @@ object BusCache {
             unreadMessages = unreadMessages,
             connectedAgents = connectedAgents,
             instances = instances,
+            activeDeliveries = activeDeliveries,
+            queuedByAgent = queuedByAgent,
             hosts = hosts,
             discoveredCount = root.optInt("discovered_count", 0),
         )
+    }
+
+    private fun parseAgentActivity(o: JSONObject?): AgentActivity? {
+        if (o == null) return null
+        return AgentActivity(
+            project = o.optString("project"),
+            threadId = o.optString("thread_id"),
+            messageId = o.optInt("message_id", 0),
+            sender = o.optString("sender"),
+            workspaceAccess = o.optString("workspace_access"),
+            model = o.optString("model"),
+            effort = o.optString("effort"),
+            startedAt = o.optDouble("started_at", 0.0),
+        )
+    }
+
+    private fun parseAgentLastTurn(o: JSONObject?): AgentLastTurn? {
+        if (o == null) return null
+        val u = o.optJSONObject("usage")
+        return AgentLastTurn(
+            project = o.optString("project"),
+            threadId = o.optString("thread_id"),
+            messageId = o.optInt("message_id", 0),
+            model = o.optString("model"),
+            durationSec = if (o.has("duration_sec") && !o.isNull("duration_sec")) o.optDouble("duration_sec") else null,
+            status = o.optString("status"),
+            error = o.optString("error"),
+            totalTokens = if (u != null && u.has("total_tokens") && !u.isNull("total_tokens")) u.optInt("total_tokens") else null,
+        )
+    }
+
+    private fun parseAgentTelemetry(o: JSONObject?): AgentTelemetry? {
+        if (o == null) return null
+        val modelsArr = o.optJSONArray("models")
+        val models = buildList {
+            if (modelsArr != null) {
+                for (i in 0 until modelsArr.length()) {
+                    val m = modelsArr.optString(i).trim()
+                    if (m.isNotEmpty()) add(m)
+                }
+            }
+        }
+        val qArr = o.optJSONArray("quotas")
+        val quotas = buildList {
+            if (qArr != null) {
+                for (i in 0 until qArr.length()) {
+                    val q = qArr.optJSONObject(i) ?: continue
+                    val label = q.optString("label").trim()
+                    if (label.isEmpty()) continue
+                    add(
+                        AgentQuota(
+                            label = label,
+                            windowMins = if (q.has("window_mins") && !q.isNull("window_mins")) q.optInt("window_mins") else null,
+                            usedPercent = if (q.has("used_percent") && !q.isNull("used_percent")) q.optDouble("used_percent") else null,
+                            resetsAt = if (q.has("resets_at") && !q.isNull("resets_at")) q.optDouble("resets_at") else null,
+                            remaining = q.optString("remaining"),
+                            status = q.optString("status"),
+                        )
+                    )
+                }
+            }
+        }
+        val usObj = o.optJSONObject("usage_summary")
+        val usageSummary = if (usObj != null) {
+            AgentUsageSummary(
+                totalTokens = if (usObj.has("total_tokens") && !usObj.isNull("total_tokens")) usObj.optInt("total_tokens") else null,
+                lifetimeTokens = if (usObj.has("lifetime_tokens") && !usObj.isNull("lifetime_tokens")) usObj.optInt("lifetime_tokens") else null,
+                totalMessages = if (usObj.has("total_messages") && !usObj.isNull("total_messages")) usObj.optInt("total_messages") else null,
+                streakDays = if (usObj.has("streak_days") && !usObj.isNull("streak_days")) usObj.optInt("streak_days") else null,
+                lastComputedDate = usObj.optString("last_computed_date"),
+                note = usObj.optString("note"),
+            )
+        } else {
+            null
+        }
+        return AgentTelemetry(
+            models = models,
+            defaultModel = o.optString("default_model"),
+            modelsSource = o.optString("models_source"),
+            quotas = quotas,
+            plan = o.optString("plan"),
+            ordinaryUsageAllowed = if (o.has("ordinary_usage_allowed") && !o.isNull("ordinary_usage_allowed")) o.optBoolean("ordinary_usage_allowed") else null,
+            creditsBalance = o.optString("credits_balance"),
+            quotaSource = o.optString("quota_source"),
+            quotaUpdatedAt = o.optDouble("quota_updated_at", 0.0),
+            probeError = o.optString("probe_error"),
+            usageSummary = usageSummary,
+        )
+    }
+
+    internal fun parseAppChats(raw: String): List<AppChatHostSnapshot> {
+        val root = JSONObject(raw)
+        val arr = root.optJSONArray("hosts") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val h = arr.optJSONObject(i) ?: continue
+                val hid = h.optString("host_id")
+                val online = h.optBoolean("host_online", false)
+                val stObj = h.optJSONObject("status")
+                val statuses = buildMap {
+                    if (stObj != null) {
+                        val it = stObj.keys()
+                        while (it.hasNext()) {
+                            val k = it.next()
+                            val so = stObj.optJSONObject(k) ?: continue
+                            put(
+                                k,
+                                AppChatStatus(
+                                    available = so.optBoolean("available", false),
+                                    error = so.optString("error"),
+                                    count = so.optInt("count", 0),
+                                ),
+                            )
+                        }
+                    }
+                }
+                val cArr = h.optJSONArray("chats")
+                val chats = buildList {
+                    if (cArr != null) {
+                        for (j in 0 until cArr.length()) {
+                            val c = cArr.optJSONObject(j) ?: continue
+                            val cid = c.optString("id")
+                            if (cid.isBlank()) continue
+                            add(
+                                AppChatItem(
+                                    hostId = hid,
+                                    hostOnline = online,
+                                    app = c.optString("app"),
+                                    id = cid,
+                                    title = c.optString("title").ifBlank { cid },
+                                    preview = c.optString("preview"),
+                                    cwd = c.optString("cwd"),
+                                    project = c.optString("project"),
+                                    model = c.optString("model"),
+                                    status = c.optString("status").ifBlank { "idle" },
+                                    updatedAt = c.optDouble("updated_at", 0.0),
+                                ),
+                            )
+                        }
+                    }
+                }
+                add(
+                    AppChatHostSnapshot(
+                        hostId = hid,
+                        label = h.optString("label").ifBlank { hid },
+                        maxMode = h.optString("max_mode", "read_only"),
+                        hostOnline = online,
+                        statuses = statuses,
+                        chats = chats,
+                    ),
+                )
+            }
+        }
+    }
+
+    internal fun parseAppChatActionResult(raw: String): AppChatActionResult {
+        val o = JSONObject(raw)
+        val res = o.optJSONObject("result")
+        val msgs = buildList {
+            val mArr = res?.optJSONArray("messages")
+            if (mArr != null) {
+                for (i in 0 until mArr.length()) {
+                    val m = mArr.optJSONObject(i) ?: continue
+                    add(AppChatMessage(role = m.optString("role", "assistant"), text = m.optString("text")))
+                }
+            }
+        }
+        return AppChatActionResult(
+            id = o.optInt("id", 0),
+            state = o.optString("state"),
+            error = o.optString("error"),
+            targetId = res?.optString("id").orEmpty(),
+            reply = res?.optString("reply").orEmpty(),
+            note = res?.optString("note").orEmpty(),
+            messages = msgs,
+        )
+    }
+
+    data class CachedAppChat(
+        val messages: List<AppChatMessage>,
+        val note: String,
+        val updatedAt: Double,
+        val savedAtMs: Long,
+    )
+
+    private fun appChatCacheFile(ctx: Context, hostId: String, app: String, id: String): java.io.File {
+        val safe = "${hostId}_${app}_${id}".replace(Regex("[^A-Za-z0-9._-]"), "_").take(140)
+        val dir = java.io.File(ctx.filesDir, "app_chat_cache")
+        if (!dir.exists()) dir.mkdirs()
+        return java.io.File(dir, "$safe.json")
+    }
+
+    fun loadCachedAppChat(ctx: Context, hostId: String, app: String, id: String): CachedAppChat? {
+        return try {
+            val f = appChatCacheFile(ctx, hostId, app, id)
+            if (!f.isFile) return null
+            val o = JSONObject(f.readText())
+            val arr = o.optJSONArray("messages")
+            val msgs = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        add(AppChatMessage(role = m.optString("role", "assistant"), text = m.optString("text")))
+                    }
+                }
+            }
+            CachedAppChat(
+                messages = msgs,
+                note = o.optString("note"),
+                updatedAt = o.optDouble("updated_at", 0.0),
+                savedAtMs = o.optLong("saved_at", 0L),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveCachedAppChat(
+        ctx: Context,
+        hostId: String,
+        app: String,
+        id: String,
+        messages: List<AppChatMessage>,
+        note: String,
+        updatedAt: Double,
+    ) {
+        try {
+            val arr = org.json.JSONArray()
+            for (m in messages) {
+                arr.put(JSONObject().put("role", m.role).put("text", m.text))
+            }
+            val payload = JSONObject()
+                .put("messages", arr)
+                .put("note", note)
+                .put("updated_at", updatedAt)
+                .put("saved_at", System.currentTimeMillis())
+            appChatCacheFile(ctx, hostId, app, id).writeText(payload.toString())
+            // Cap directory at 40 most recently modified cached transcripts
+            val dir = java.io.File(ctx.filesDir, "app_chat_cache")
+            val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
+            if (files.size > 40) {
+                for (old in files.drop(40)) old.delete()
+            }
+        } catch (_: Exception) {
+            // Best-effort local cache
+        }
     }
 
     internal fun parseHosts(arr: org.json.JSONArray?): List<HostInfo> = buildList {

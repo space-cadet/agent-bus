@@ -410,6 +410,51 @@ object AgentBusClient {
         }
     }
 
+    fun fetchAppChats(ctx: Context): Result<List<AppChatHostSnapshot>> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        return try {
+            val (status, text) = request("GET", "$server/api/app-chats", null, token)
+            if (status != 200) return Result.failure(IOException("HTTP $status: ${text.take(120)}"))
+            Result.success(BusCache.parseAppChats(text))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun appChatAction(
+        ctx: Context,
+        hostId: String,
+        body: JSONObject,
+    ): Result<AppChatActionResult> {
+        val st = state(ctx)
+        val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
+        val token = st.token ?: return Result.failure(IOException("Not paired"))
+        val encHost = URLEncoder.encode(hostId, "UTF-8")
+        return try {
+            val (status, text) = request(
+                "POST",
+                "$server/api/hosts/$encHost/app-chats/action",
+                body.toString(),
+                token,
+                readTimeoutMs = 60_000,
+            )
+            if (status in 200..299 || status == 502) {
+                val parsed = BusCache.parseAppChatActionResult(text)
+                if (status == 502 && parsed.error.isNotBlank()) {
+                    Result.failure(IOException(parsed.error))
+                } else {
+                    Result.success(parsed)
+                }
+            } else {
+                Result.failure(IOException("HTTP $status: ${text.take(120)}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun forceUnlock(ctx: Context, project: String, resource: String): Result<Unit> {
         val st = state(ctx)
         val server = st.serverUrl ?: return Result.failure(IOException("Not paired"))
@@ -438,12 +483,18 @@ object AgentBusClient {
         }
     }
 
-    internal fun request(method: String, url: String, body: String?, bearer: String?): Pair<Int, String> {
+    internal fun request(
+        method: String,
+        url: String,
+        body: String?,
+        bearer: String?,
+        readTimeoutMs: Int = 12_000,
+    ): Pair<Int, String> {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.connectTimeout = 7_000
-            conn.readTimeout = 12_000
+            conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("User-Agent", USER_AGENT)
             conn.setRequestProperty("X-Agent-Bus-Hub", "1")
             if (bearer != null) conn.setRequestProperty("Authorization", "Bearer $bearer")

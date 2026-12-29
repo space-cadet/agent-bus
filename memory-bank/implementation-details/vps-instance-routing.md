@@ -225,3 +225,7 @@ three Mac LaunchAgents:
     (read 8 Memory Bank files via `read_file` in 43s with `conv_id` captured);
     restarted all three Mac LaunchAgents and cleared stale `neon`
     `thermal-intertwiners/numerics` session — ready for live 3/3 verification.
+
+## Agent Telemetry Heartbeat Extensions (`T13`, 2026-12-29)
+
+`Router.register()` / heartbeat now accepts optional bounded, secret-free `activity` (auto-cleared on `idle`), `last_turn`, and `telemetry` (partial-merge preserving prior models/quotas), and `GET /api/overview` returns `active_deliveries`, `queued_by_agent`, and Dotmail's 31m wake cooldown. See [agent-telemetry-and-app-chats.md](agent-telemetry-and-app-chats.md).

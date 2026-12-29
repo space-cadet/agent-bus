@@ -1156,3 +1156,157 @@ class TestRouting(unittest.TestCase):
         ev2 = self.router.claim("codex-c")
         self.assertIsNotNone(ev2)
         self.assertEqual(ev2["workspace_access"], "read_write")
+
+    def test_heartbeat_telemetry_activity_and_overview(self):
+        # Record dotmail cooldown file (content-free timestamp only)
+        dm_dir = self.base / "dotmail"
+        dm_dir.mkdir(parents=True, exist_ok=True)
+        (dm_dir / "wake-state.json").write_text(json.dumps({"last_sent": time.time() - 60}))
+
+        k_dot = self.req(
+            "instances/register",
+            dict(
+                self.reg,
+                instance_id="dot1",
+                agent="dot",
+                host="cloud",
+                location="cloud",
+                projects=["demo"],
+                capabilities={"wake_mode": "email"},
+            ),
+        )["credential"]
+        self.req("instances/dot1/heartbeat", {"state": "idle"}, k_dot)
+
+        self.req(
+            "instances/neon1/heartbeat",
+            {
+                "state": "busy",
+                "activity": {
+                    "project": "demo",
+                    "thread_id": "room",
+                    "message_id": 42,
+                    "sender": "deepak",
+                    "workspace_access": "read_only",
+                    "model": "gemini-helium",
+                    "effort": "medium",
+                    "started_at": time.time() - 5,
+                    "phase": "running",
+                    "secret_token": "should-be-dropped",
+                },
+                "last_turn": {
+                    "project": "demo",
+                    "thread_id": "room",
+                    "message_id": 41,
+                    "model": "gemini-helium",
+                    "duration_sec": 3.25,
+                    "status": "ok",
+                    "finished_at": time.time() - 10,
+                    "usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150, "cost_usd": 0.0123},
+                },
+                "telemetry": {
+                    "models": ["m1", "m2", "m1"],
+                    "default_model": "m1",
+                    "models_source": "agy_cli",
+                    "plan": "pro",
+                    "ordinary_usage_allowed": True,
+                    "credits_balance": "0",
+                    "quotas": [{"label": "5h window", "window_mins": 300, "used_percent": 125.0, "resets_at": time.time() + 3600}],
+                    "quota_source": "agy_usage",
+                    "accountId": "should-be-dropped",
+                },
+            },
+            self.key,
+        )
+        # Queue a message for dot so queued_by_agent reflects it
+        self.post(to="dot", body="ping dot")
+        self.router.sync("demo")
+
+        ov = self.req("overview")
+        neon = next(i for i in ov["instances"] if i["instance_id"] == "neon1")
+        self.assertEqual(neon["state"], "busy")
+        self.assertEqual(neon["activity"]["message_id"], 42)
+        self.assertNotIn("secret_token", neon["activity"])
+        self.assertEqual(neon["last_turn"]["usage"]["total_tokens"], 150)
+        self.assertEqual(neon["telemetry"]["models"], ["m1", "m2"])
+        self.assertEqual(neon["telemetry"]["quotas"][0]["used_percent"], 100.0)
+        self.assertNotIn("accountId", neon["telemetry"])
+        self.assertEqual(ov["queued_by_agent"].get("dot"), 1)
+
+        dot = next(i for i in ov["instances"] if i["instance_id"] == "dot1")
+        self.assertEqual(dot["telemetry"]["quotas"][0]["label"], "Email wake cooldown")
+        self.assertEqual(dot["telemetry"]["quotas"][0]["status"], "cooldown")
+
+        # Transitioning to idle without explicit activity clears stale activity
+        self.req("instances/neon1/heartbeat", {"state": "idle"}, self.key)
+        ov2 = self.req("overview")
+        neon2 = next(i for i in ov2["instances"] if i["instance_id"] == "neon1")
+        self.assertIsNone(neon2.get("activity"))
+        # Partial telemetry updates preserve previously reported models
+        self.assertEqual(neon2["telemetry"]["models"], ["m1", "m2"])
+
+    def test_host_app_chats_sync_command_queue_and_auth(self):
+        import threading
+
+        h_key = self.req("hosts/register", {"host_id": "mac-apps", "label": "Mac Apps", "max_mode": "read_only"})["credential"]
+        sync_res = self.req(
+            "hosts/mac-apps/app-chats",
+            {
+                "status": {
+                    "codex": {"available": True, "count": 1, "error": ""},
+                    "agy-desktop": {"available": False, "count": 0, "error": "hook not refreshed"},
+                },
+                "chats": [
+                    {
+                        "app": "codex",
+                        "id": "thr-1",
+                        "title": "Test chat",
+                        "preview": "hello",
+                        "model": "gpt-6.3-astra",
+                        "status": "idle",
+                        "updated_at": time.time(),
+                        "secret_leak": "drop-me",
+                    }
+                ],
+            },
+            h_key,
+        )
+        self.assertTrue(sync_res["ok"])
+        self.assertEqual(sync_res["count"], 1)
+
+        listing = self.req("app-chats")
+        host_entry = next(h for h in listing["hosts"] if h["host_id"] == "mac-apps")
+        self.assertEqual(host_entry["chats"][0]["id"], "thr-1")
+        self.assertNotIn("secret_leak", host_entry["chats"][0])
+
+        # Agent tokens must not access app-chats or enqueue host commands
+        ag_tok = self.req("agent-tokens", {"agent": "claude", "name": "test"})["agentToken"]
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.req("app-chats", key=ag_tok)
+        self.assertEqual(err.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as err2:
+            self.req("hosts/mac-apps/app-chats/action", {"app": "codex", "action": "start", "prompt": "hi"}, key=ag_tok)
+        self.assertEqual(err2.exception.code, 403)
+
+        # Host command roundtrip + read_write clamped to host max_mode (read_only)
+        captured = {}
+
+        def fake_host():
+            cmd = self.req("hosts/mac-apps/commands/next?wait=5", key=h_key)["command"]
+            captured["cmd"] = cmd
+            if cmd:
+                self.req(
+                    f"hosts/mac-apps/commands/{cmd['id']}/result",
+                    {"ok": True, "result": {"id": "thr-new", "reply": "done!"}},
+                    key=h_key,
+                )
+
+        t = threading.Thread(target=fake_host)
+        t.start()
+        res = self.req(
+            "hosts/mac-apps/app-chats/action",
+            {"app": "codex", "action": "start", "prompt": "run check", "mode": "read_write"},
+        )
+        t.join(timeout=5)
+        self.assertEqual(res["state"], "done")
+        self.assertEqual(res["result"]["reply"], "done!")
+        self.assertEqual(captured["cmd"]["payload"]["mode"], "read_only")

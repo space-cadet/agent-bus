@@ -1,6 +1,6 @@
 # Tasks — Agent Bus
 
-*Last Updated: 2026-12-21 13:17:21 IST*
+*Last Updated: 2026-12-29 15:52:20 IST*
 
 ## Active Tasks
 
@@ -17,5 +17,6 @@
 
 | ID | Title | Status | Priority | Started | Completed | Details |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| T13 | Agent Telemetry & Native App Chats Control | Completed | HIGH | 2026-12-27 | 2026-12-29 | [tasks/T13.md](tasks/T13.md) |
 | T2 | Agent Bus v2.0 Control Hub, Android App & Global MCP | Completed | HIGH | 2026-12-20 | 2026-12-21 | [tasks/T2.md](tasks/T2.md) (prior `T2` README/initial commit shipped in `97ef4b1`) |
 | T1 | Agent Bus v1.2 & 24/7 VPS Control Station | Completed | HIGH | 2026-12-17 | 2026-12-17 | [tasks/T1.md](tasks/T1.md) |

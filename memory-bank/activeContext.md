@@ -65,6 +65,17 @@ store in `memory-bank-events/`. Load its generated
   remain separate in `T5d`.
 - **Cloudflare User-Agent:** Python and Android clients send explicit User-Agent
   headers as documented in [techContext.md](techContext.md).
+- **Owner-only telemetry & native App Chats (`T13`):** Instance heartbeats carry
+  sanitized, secret-free activity/model/quota telemetry; native app-chat viewing
+  and control (`codex`, `agy-desktop`, `agy-cli`, `claude`) stay strictly
+  owner-only (`admin`/`device`, `403` for agent tokens), execute only allowlisted
+  actions over outbound host long-poll, default to `read_only` clamped to host
+  `max_mode`, and cache transcripts client-side rather than storing full logs on
+  the VPS. Antigravity Desktop uses a `SessionStart` hook
+  (`~/.gemini/config/hooks.json` → `agent_bus_agy_sync.py`) writing `0600`
+  `~/.agent-bus/agy-desktop.json` so standalone LaunchAgents pick up ephemeral
+  address/CSRF rotations after Desktop restarts. See
+  [agent-telemetry-and-app-chats.md](implementation-details/agent-telemetry-and-app-chats.md).
 
 See [authentication](implementation-details/agent-authentication.md),
 [routing](implementation-details/vps-instance-routing.md),

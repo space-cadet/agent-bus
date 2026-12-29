@@ -2303,6 +2303,46 @@ def get_overview(viewer: str = "deepak") -> dict[str, Any]:
     }
 
 
+def _read_dotmail_cooldown(base_dir: Path, min_interval_sec: int = 31 * 60) -> dict[str, Any] | None:
+    """Return a content-free wake-cooldown quota item from dotmail wake-state.json."""
+    state_path = base_dir / "dotmail" / "wake-state.json"
+    if not state_path.is_file():
+        return None
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        last_sent = float(data.get("last_sent") or 0.0)
+    except (OSError, ValueError, TypeError):
+        return None
+    if last_sent <= 0:
+        return {
+            "label": "Email wake cooldown",
+            "window_mins": int(min_interval_sec // 60),
+            "used_percent": 0.0,
+            "status": "ready",
+            "remaining": "Ready",
+        }
+    now = time.time()
+    elapsed = max(0.0, now - last_sent)
+    if elapsed >= min_interval_sec:
+        return {
+            "label": "Email wake cooldown",
+            "window_mins": int(min_interval_sec // 60),
+            "used_percent": 0.0,
+            "status": "ready",
+            "remaining": "Ready",
+        }
+    remaining_sec = int(round(min_interval_sec - elapsed))
+    pct = round(min(100.0, (remaining_sec / float(min_interval_sec)) * 100.0), 1)
+    return {
+        "label": "Email wake cooldown",
+        "window_mins": int(min_interval_sec // 60),
+        "used_percent": pct,
+        "resets_at": last_sent + min_interval_sec,
+        "status": "cooldown",
+        "remaining": f"{max(1, (remaining_sec + 59) // 60)}m cooldown",
+    }
+
+
 def is_allowed_origin(origin: str) -> bool:
     if not origin:
         return False
@@ -2552,6 +2592,27 @@ def run_serve(argv: list[str]) -> int:
                 self._stream(urllib.parse.unquote(stream[1]), once=once_flag)
                 return
 
+            host_cmd_next = re.fullmatch(r"/api/hosts/([^/]+)/commands/next", path)
+            if host_cmd_next:
+                hid = urllib.parse.unquote(host_cmd_next[1])
+                key = self._instance_key()
+                if not router.authenticate_host(hid, key):
+                    self._json(401, {"error": "Unauthorized"})
+                    return
+                try:
+                    wait_sec = max(0.0, min(25.0, float(qs.get("wait", ["18"])[0])))
+                except ValueError:
+                    wait_sec = 18.0
+                deadline = time.monotonic() + wait_sec
+                ver = notifier._version
+                cmd = router.claim_host_command(hid)
+                while cmd is None and time.monotonic() < deadline:
+                    rem = max(0.1, min(3.0, deadline - time.monotonic()))
+                    ver, _ = notifier.wait_after(ver, timeout=rem)
+                    cmd = router.claim_host_command(hid)
+                self._json(200, {"command": cmd})
+                return
+
             # Static hub pages & assets
             if path in ("/", "/hub", "/index.html"):
                 role, _ = self._auth_role(mutating=False)
@@ -2607,6 +2668,24 @@ def run_serve(argv: list[str]) -> int:
                     return
                 if path == "/api/catalog":
                     self._json(200, router.catalog())
+                    return
+                if path == "/api/app-chats":
+                    if role == "agent":
+                        self._json(403, {"error": "Human control access required"})
+                        return
+                    hid = qs.get("host", [""])[0].strip() or None
+                    self._json(200, {"hosts": router.get_host_app_chats(hid)})
+                    return
+                host_cmd_get = re.fullmatch(r"/api/host-commands/([0-9]+)", path)
+                if host_cmd_get:
+                    if role == "agent":
+                        self._json(403, {"error": "Human control access required"})
+                        return
+                    cmd = router.get_host_command(int(host_cmd_get[1]))
+                    if not cmd:
+                        self._json(404, {"error": "Command not found"})
+                        return
+                    self._json(200, cmd)
                     return
                 if path == "/api/overview":
                     caller = qs.get("agent", [""])[0].strip()
@@ -2666,11 +2745,30 @@ def run_serve(argv: list[str]) -> int:
                                         "indicators": dm.get("indicators") or {},
                                     }
                                 )
+                    instances_out = router.instances()
+                    dotmail_cooldown = _read_dotmail_cooldown(BASE_BUS_DIR)
+                    if dotmail_cooldown:
+                        for inst in instances_out:
+                            wake = (inst.get("capabilities") or {}).get("wake_mode")
+                            if wake == "email":
+                                tel = dict(inst.get("telemetry") or {})
+                                existing_q = [
+                                    q for q in (tel.get("quotas") or [])
+                                    if isinstance(q, dict) and q.get("label") != "Email wake cooldown"
+                                ]
+                                existing_q.insert(0, dotmail_cooldown)
+                                tel["quotas"] = existing_q[:10]
+                                tel.setdefault("quota_source", "dotmail_cooldown")
+                                tel.setdefault("quota_updated_at", time.time())
+                                tel.setdefault("updated_at", time.time())
+                                inst["telemetry"] = tel
                     self._json(
                         200,
                         dict(
                             ov,
-                            instances=router.instances(),
+                            instances=instances_out,
+                            active_deliveries=router.active_deliveries(),
+                            queued_by_agent=router.queued_counts_by_agent(),
                             hosts=cat["hosts"],
                             discovered_count=len(cat["discovered"]),
                         ),
@@ -2783,10 +2881,14 @@ def run_serve(argv: list[str]) -> int:
             heartbeat = re.fullmatch(r"/api/instances/([^/]+)/heartbeat", path)
             ack = re.fullmatch(r"/api/deliveries/([0-9]+)/ack", path)
             host_catalog = re.fullmatch(r"/api/hosts/([^/]+)/catalog", path)
+            host_app_chats = re.fullmatch(r"/api/hosts/([^/]+)/app-chats", path)
+            host_cmd_result = re.fullmatch(r"/api/hosts/([^/]+)/commands/([0-9]+)/result", path)
             if (
                 heartbeat
                 or ack
                 or host_catalog
+                or host_app_chats
+                or host_cmd_result
                 or path in ("/api/instances/register", "/api/hosts/register")
             ):
                 try:
@@ -2806,6 +2908,25 @@ def run_serve(argv: list[str]) -> int:
                             raise PermissionError
                         result = router.sync_host_catalog(hid, self._read_json())
                         bump_ev = "catalog.updated"
+                    elif host_app_chats:
+                        hid = urllib.parse.unquote(host_app_chats[1])
+                        if not router.authenticate_host(hid, key):
+                            raise PermissionError
+                        result = router.sync_host_app_chats(hid, self._read_json())
+                        bump_ev = "app_chats.updated"
+                    elif host_cmd_result:
+                        hid = urllib.parse.unquote(host_cmd_result[1])
+                        if not router.authenticate_host(hid, key):
+                            raise PermissionError
+                        body = self._read_json(max_bytes=256 * 1024)
+                        result = router.complete_host_command(
+                            hid,
+                            int(host_cmd_result[2]),
+                            bool(body.get("ok")),
+                            result=body.get("result"),
+                            error=str(body.get("error") or ""),
+                        )
+                        bump_ev = "host_command.updated"
                     elif path == "/api/hosts/register":
                         if not key or not hmac.compare_digest(key, token):
                             raise PermissionError
@@ -2885,6 +3006,35 @@ def run_serve(argv: list[str]) -> int:
 
             try:
                 body = self._read_json()
+                host_action = re.fullmatch(r"/api/hosts/([^/]+)/app-chats/action", path)
+                if host_action:
+                    if role == "agent":
+                        self._json(403, {"error": "Human control access required"})
+                        return
+                    hid = urllib.parse.unquote(host_action[1])
+                    app = str(body.get("app") or "").strip()
+                    action = str(body.get("action") or "").strip()
+                    wait_flag = body.get("wait", True) is not False
+                    default_wait = 45.0 if action in ("start", "send") else 30.0
+                    try:
+                        wait_sec = max(1.0, min(55.0, float(body.get("timeout", default_wait))))
+                    except (TypeError, ValueError):
+                        wait_sec = default_wait
+                    enq = router.enqueue_host_command(hid, app, action, body, ttl=max(60, int(wait_sec) + 30))
+                    notifier.bump("host.command", hid)
+                    if not wait_flag:
+                        self._json(202, enq)
+                        return
+                    deadline = time.monotonic() + wait_sec
+                    ver = notifier._version
+                    cmd_state = router.get_host_command(enq["id"])
+                    while cmd_state and cmd_state["state"] in ("queued", "running") and time.monotonic() < deadline:
+                        rem = max(0.1, min(1.5, deadline - time.monotonic()))
+                        ver, _ = notifier.wait_after(ver, timeout=rem)
+                        cmd_state = router.get_host_command(enq["id"])
+                    code = 200 if (cmd_state and cmd_state["state"] == "done") else (202 if (cmd_state and cmd_state["state"] in ("queued", "running")) else 502)
+                    self._json(code, cmd_state or enq)
+                    return
                 if path == "/api/agent-tokens":
                     if role != "admin":
                         self._json(403, {"error": "Admin access required"})

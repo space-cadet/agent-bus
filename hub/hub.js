@@ -12,7 +12,7 @@
     return node;
   };
 
-  const VALID_VIEWS = new Set(['chat', 'projects', 'agents', 'locks', 'log']);
+  const VALID_VIEWS = new Set(['chat', 'projects', 'agents', 'apps', 'locks', 'log']);
   const INLINE_RE = /(`[^`\n]+`)|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d))|(\\\$)|(\[([^\]\n]+)\]\(((?:https?:\/\/|file:\/\/|\.\.?\/|(?:\/[A-Za-z0-9._~-]+){2,})[^\s)]*)\))|(\*\*([^*\n]+?)\*\*)|(~~([^~\n]+?)~~)|(\*(?!\s)([^*\n]+?)(?<!\s)\*)/g;
 
   let overview = null;
@@ -44,6 +44,9 @@
   let inspectorAccessDirty = false;
   let inspectorPolicyDirty = false;
   let inspectorDirtyKey = '';
+  let appChatsData = [];
+  let appChatFilter = 'all';
+  let activeAppChat = null;
 
   // -------------------- Routing --------------------
   function parseRoute() {
@@ -653,7 +656,7 @@
     document.querySelectorAll('.nav-row').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === activeView);
     });
-    for (const v of ['chat', 'projects', 'agents', 'locks', 'log']) {
+    for (const v of ['chat', 'projects', 'agents', 'apps', 'locks', 'log']) {
       $(`view-${v}`).hidden = v !== activeView;
     }
     $('inspector').hidden = !(inspectorOpen && activeView === 'chat');
@@ -662,6 +665,7 @@
     if (activeView === 'log') loadLogs();
     if (activeView === 'projects') renderProjectsView();
     if (activeView === 'agents') renderAgentsView();
+    if (activeView === 'apps') loadAppChats();
   }
 
   function openProjectWorkspace(slug, push = true) {
@@ -693,6 +697,38 @@
   }
 
   // -------------------- Rendering --------------------
+  function fmtResetEta(unixSec) {
+    if (!unixSec || Number.isNaN(unixSec)) return '';
+    const diff = Math.round(unixSec - Date.now() / 1000);
+    if (diff <= 0) return 'resets now';
+    if (diff < 60) return `resets in ${diff}s`;
+    if (diff < 3600) return `resets in ${Math.round(diff / 60)}m`;
+    if (diff < 86400) {
+      const h = Math.floor(diff / 3600);
+      const m = Math.round((diff % 3600) / 60);
+      return m > 0 ? `resets in ${h}h ${m}m` : `resets in ${h}h`;
+    }
+    const d = Math.floor(diff / 86400);
+    const h = Math.round((diff % 86400) / 3600);
+    return h > 0 ? `resets in ${d}d ${h}h` : `resets in ${d}d`;
+  }
+
+  function fmtCompactNum(n) {
+    const val = Number(n);
+    if (!Number.isFinite(val)) return '';
+    if (val >= 1e9) return `${(val / 1e9).toFixed(1)}B`;
+    if (val >= 1e6) return `${(val / 1e6).toFixed(1)}M`;
+    if (val >= 1e3) return `${(val / 1e3).toFixed(1)}k`;
+    return String(Math.round(val));
+  }
+
+  function activeDeliveryFor(inst) {
+    const list = (overview && overview.active_deliveries) || [];
+    return list.find((d) => d.instance_id === inst.instance_id)
+      || list.find((d) => !d.instance_id && d.agent === inst.agent)
+      || null;
+  }
+
   function renderAgentsStrip() {
     const instances = (overview && overview.instances) || [];
     if (instances.length) {
@@ -700,10 +736,14 @@
       $('online-count').textContent = `${liveCount} live`;
       $('agents-strip').replaceChildren(...instances.map((i) => {
         const online = i.online !== false && i.state !== 'offline';
+        const act = (i.activity && typeof i.activity === 'object') ? i.activity : activeDeliveryFor(i);
+        const busy = online && (i.state === 'busy' || Boolean(act));
         const label = i.location ? `${i.agent}@${i.location}` : i.agent;
-        const chip = el('span', `agent-dot-chip${online ? ' online' : ''}`, el('span', 'dot'), label);
+        const chip = el('span', `agent-dot-chip${online ? ' online' : ''}${busy ? ' busy' : ''}`, el('span', 'dot'), label);
         const wake = i.capabilities && i.capabilities.wake_mode ? `wake: ${i.capabilities.wake_mode}` : '';
-        chip.title = [online ? 'online' : `seen ${ageLabel(i.age_sec)} ago`, wake, i.autonomy ? `autonomy: ${i.autonomy}` : '', i.instance_id].filter(Boolean).join(' · ');
+        const actText = act ? `working: ${act.project}/${act.thread_id} #${act.message_id}` : '';
+        const defModel = i.telemetry && i.telemetry.default_model ? `model: ${i.telemetry.default_model}` : '';
+        chip.title = [online ? (busy ? 'busy' : 'online') : `seen ${ageLabel(i.age_sec)} ago`, actText, defModel, wake, i.autonomy ? `autonomy: ${i.autonomy}` : '', i.instance_id].filter(Boolean).join(' · ');
         return chip;
       }));
       return;
@@ -1657,28 +1697,132 @@
     }
 
     const dirGrid = $('agents-dir-grid');
+    const queuedMap = overview.queued_by_agent || {};
     if (instances.length) {
       dirGrid.replaceChildren(...instances.map((inst) => {
         const online = inst.online !== false && inst.state !== 'offline';
         const wake = (inst.capabilities && inst.capabilities.wake_mode) || 'none';
         const sessCount = inst.sessions ? Object.keys(inst.sessions).length : 0;
         const projList = (overview.projects || []).filter((p) => (p.default_team || []).includes(inst.agent));
-        return el(
+        const act = (inst.activity && typeof inst.activity === 'object') ? inst.activity : activeDeliveryFor(inst);
+        const isBusy = online && (inst.state === 'busy' || Boolean(act));
+        const queuedCount = Number(queuedMap[inst.agent] || 0);
+        const tel = (inst.telemetry && typeof inst.telemetry === 'object') ? inst.telemetry : null;
+        const lt = (inst.last_turn && typeof inst.last_turn === 'object') ? inst.last_turn : null;
+
+        const statusLabel = !online ? 'Offline' : isBusy ? 'Busy' : wake === 'email' ? 'On wake' : 'Idle';
+        const statusCls = !online ? 'status-paused' : isBusy ? 'status-waiting' : 'status-working';
+
+        const card = el(
           'article',
-          `card${online ? '' : ' stale'}`,
+          `card${online ? '' : ' stale'}${isBusy ? ' needs-input' : ''}`,
           el('div', 'card-top',
             el('div', '', el('h3', '', inst.agent), el('div', 'muted-xs', `${inst.location || inst.host} · ${inst.instance_id}`)),
-            el('span', `status-tag ${online ? 'status-working' : 'status-paused'}`, online ? (wake === 'email' ? 'On wake' : 'Online') : 'Offline')
-          ),
-          el('div', 'catalog-tags',
-            el('span', 'mini-tag', `wake: ${wake}`),
-            el('span', 'mini-tag', `autonomy: ${inst.autonomy || 'manual'}`),
-            el('span', 'mini-tag', `${sessCount} active chat context${sessCount === 1 ? '' : 's'}`)
-          ),
+            el('span', `status-tag ${statusCls}`, statusLabel)
+          )
+        );
+
+        const tags = [
+          el('span', 'mini-tag', `wake: ${wake}`),
+          el('span', 'mini-tag', `autonomy: ${inst.autonomy || 'manual'}`),
+          el('span', 'mini-tag', `${sessCount} context${sessCount === 1 ? '' : 's'}`),
+        ];
+        if (queuedCount > 0) tags.push(el('span', 'mini-tag warn', `${queuedCount} queued`));
+        if (tel && tel.plan) tags.push(el('span', 'mini-tag ok', `plan: ${tel.plan}`));
+        if (tel && tel.default_model) tags.push(el('span', 'mini-tag', `model: ${tel.default_model}`));
+        card.append(el('div', 'catalog-tags', ...tags));
+
+        // Live activity ("who is doing what")
+        if (isBusy && act) {
+          const bits = [`${act.project || '?'}/${act.thread_id || '?'}`];
+          if (act.message_id) bits[0] += ` #${act.message_id}`;
+          if (act.sender) bits.push(`from ${act.sender}`);
+          if (act.workspace_access) bits.push(act.workspace_access);
+          if (act.model) bits.push(act.model);
+          if (act.started_at) bits.push(`${ageLabel(Math.max(0, Date.now() / 1000 - act.started_at))}`);
+          card.append(el('div', 'agent-activity-box', el('strong', '', 'Doing now: '), bits.join(' · ')));
+        }
+
+        // Quotas / rate limits
+        if (tel && Array.isArray(tel.quotas) && tel.quotas.length) {
+          const qBox = el('div', 'agent-quotas');
+          for (const q of tel.quotas) {
+            const hasPct = typeof q.used_percent === 'number' && Number.isFinite(q.used_percent);
+            const pct = hasPct ? Math.max(0, Math.min(100, q.used_percent)) : 0;
+            const tone = pct >= 90 ? 'bad' : pct >= 65 ? 'warn' : 'ok';
+            const rightBits = [];
+            if (hasPct) rightBits.push(`${Math.round(pct)}%`);
+            if (q.remaining) rightBits.push(q.remaining);
+            else if (q.resets_at) rightBits.push(fmtResetEta(q.resets_at));
+            let trackNode = null;
+            if (hasPct) {
+              const fillNode = el('div', `quota-fill ${tone}`);
+              fillNode.style.width = `${pct}%`;
+              trackNode = el('div', 'quota-track', fillNode);
+            }
+            const row = el(
+              'div',
+              'quota-row',
+              el('div', 'quota-head',
+                el('span', '', q.label || 'Quota'),
+                el('span', 'muted-xs', rightBits.join(' · '))
+              ),
+              trackNode
+            );
+            qBox.append(row);
+          }
+          const qMeta = [];
+          if (tel.ordinary_usage_allowed === false) qMeta.push('⚠ usage blocked');
+          if (tel.credits_balance && tel.credits_balance !== '0') qMeta.push(`credits: ${tel.credits_balance}`);
+          if (tel.quota_source) qMeta.push(tel.quota_source);
+          if (tel.quota_updated_at) qMeta.push(`${ageLabel(Math.max(0, Date.now() / 1000 - tel.quota_updated_at))} ago`);
+          if (qMeta.length) qBox.append(el('div', 'muted-xs', qMeta.join(' · ')));
+          card.append(qBox);
+        }
+
+        if (tel && tel.probe_error) {
+          card.append(el('div', 'agent-probe-err', `⚠ ${tel.probe_error}`));
+        }
+
+        if (tel && tel.usage_summary && typeof tel.usage_summary === 'object') {
+          const us = tel.usage_summary;
+          const uBits = [];
+          if (us.lifetime_tokens) uBits.push(`${fmtCompactNum(us.lifetime_tokens)} lifetime tok`);
+          else if (us.total_tokens) uBits.push(`${fmtCompactNum(us.total_tokens)} tok`);
+          if (us.total_messages) uBits.push(`${fmtCompactNum(us.total_messages)} msgs`);
+          if (us.streak_days) uBits.push(`${us.streak_days}d streak`);
+          if (us.last_computed_date) uBits.push(`thru ${us.last_computed_date}`);
+          if (uBits.length) {
+            card.append(el('div', 'muted-xs', `Usage: ${uBits.join(' · ')}${us.note ? ` (${us.note})` : ''}`));
+          }
+        }
+
+        if (lt) {
+          const lBits = [lt.status || 'ok'];
+          if (lt.project) lBits.push(`${lt.project}/${lt.thread_id || ''}${lt.message_id ? ` #${lt.message_id}` : ''}`);
+          if (lt.model) lBits.push(lt.model);
+          if (typeof lt.duration_sec === 'number') lBits.push(`${lt.duration_sec}s`);
+          if (lt.usage && lt.usage.total_tokens) lBits.push(`${fmtCompactNum(lt.usage.total_tokens)} tok`);
+          if (lt.error) lBits.push(lt.error);
+          card.append(el('div', 'muted-xs', `Last turn: ${lBits.join(' · ')}`));
+        }
+
+        if (tel && Array.isArray(tel.models) && tel.models.length) {
+          const det = el(
+            'details',
+            'models-details',
+            el('summary', '', `Available models (${tel.models.length}${tel.models_source ? ` · ${tel.models_source}` : ''})`),
+            el('div', 'catalog-tags', ...tel.models.map((m) => el('span', `mini-tag${m === tel.default_model ? ' ok' : ''}`, m)))
+          );
+          card.append(det);
+        }
+
+        card.append(
           projList.length
-            ? el('div', 'muted-xs', `Assigned projects: ${projList.map((p) => p.title || p.slug).join(', ')}`)
+            ? el('div', 'muted-xs', `Assigned: ${projList.map((p) => p.title || p.slug).join(', ')} · HB ${ageLabel(inst.age_sec)} ago`)
             : el('div', 'muted-xs', `Heartbeat ${ageLabel(inst.age_sec)} ago`)
         );
+        return card;
       }));
     } else {
       dirGrid.replaceChildren(el('p', 'muted', 'No enrolled agent adapters yet.'));
@@ -1827,6 +1971,7 @@
       renderInspector(true);
       renderAgentsView();
       renderLocksView();
+      if (activeView === 'apps') await loadAppChats(false);
       if (activeView === 'log') await loadLogs();
       document.title = `${(overview.counts?.blocked_sessions || 0) + (overview.counts?.needs_input || 0) ? `(${(overview.counts?.blocked_sessions || 0) + (overview.counts?.needs_input || 0)}) ` : ''}Agent Bus Hub`;
     } catch (err) {
@@ -2219,6 +2364,374 @@
       await refreshAll();
     } catch (err) {
       $('control-error').textContent = err.message;
+    }
+  });
+
+  // -------------------- App Chats (native Codex / AGY / Claude) --------------------
+  const APP_LABELS = {
+    codex: 'Codex',
+    'agy-desktop': 'AGY Desktop',
+    'agy-cli': 'AGY CLI',
+    claude: 'Claude',
+  };
+
+  function modelsForApp(appKey) {
+    const insts = (overview && overview.instances) || [];
+    const wantAgent = appKey === 'codex' ? 'codex' : appKey === 'claude' ? 'claude' : 'neon';
+    const match = insts.find((i) => i.agent === wantAgent && i.telemetry && Array.isArray(i.telemetry.models));
+    return (match && match.telemetry.models) || [];
+  }
+
+  function populateModelSelect(sel, appKey) {
+    const models = modelsForApp(appKey);
+    sel.replaceChildren(
+      Object.assign(el('option', '', 'Default model'), { value: '' }),
+      ...models.map((m) => Object.assign(el('option', '', m), { value: m }))
+    );
+  }
+
+  async function loadAppChats(showLoading = false) {
+    if (showLoading) $('apps-chat-list').replaceChildren(el('p', 'muted', 'Loading app chats…'));
+    try {
+      const data = await api('./api/app-chats');
+      appChatsData = data.hosts || [];
+      renderAppChatsView();
+    } catch (err) {
+      $('apps-chat-list').replaceChildren(el('p', 'error', err.message));
+    }
+  }
+
+  function renderAppChatsView() {
+    const strip = $('apps-status-strip');
+    const list = $('apps-chat-list');
+    const statusTags = [];
+    const allChats = [];
+    for (const h of appChatsData) {
+      const stMap = h.status || {};
+      for (const key of ['codex', 'agy-desktop', 'agy-cli', 'claude']) {
+        const st = stMap[key];
+        if (!st) continue;
+        const ok = Boolean(st.available && h.host_online);
+        const tag = el(
+          'span',
+          `mini-tag ${ok ? 'ok' : 'warn'}`,
+          `${APP_LABELS[key] || key}: ${ok ? `${st.count || 0}` : (st.error || 'offline')}`
+        );
+        tag.title = `${h.host_id}${st.error ? ` · ${st.error}` : ''}`;
+        statusTags.push(tag);
+      }
+      for (const c of h.chats || []) {
+        allChats.push({ ...c, host_id: h.host_id, host_online: h.host_online });
+      }
+    }
+    const badge = $('nav-apps-badge');
+    if (badge) badge.textContent = String(allChats.length);
+    strip.replaceChildren(...statusTags);
+
+    document.querySelectorAll('[data-app-filter]').forEach((btn) => {
+      const active = btn.dataset.appFilter === appChatFilter;
+      btn.className = `btn small ${active ? 'primary' : 'ghost'}`;
+    });
+
+    const filtered = appChatFilter === 'all' ? allChats : allChats.filter((c) => c.app === appChatFilter);
+    if (!filtered.length) {
+      list.replaceChildren(el('p', 'muted', allChats.length ? 'No chats match this filter.' : 'No native app chats synced yet. Check that agent_bus_host.py is running.'));
+      return;
+    }
+    list.replaceChildren(...filtered.map((c) => {
+      const statusCls = c.status === 'running' ? 'status-working' : c.status === 'idle' ? 'status-waiting' : 'status-ended';
+      const card = el(
+        'article',
+        'card app-chat-card',
+        el('div', 'card-top',
+          el('div', '', el('h3', '', c.title || c.id), el('div', 'muted-xs', `${APP_LABELS[c.app] || c.app} · ${c.project || c.cwd || c.host_id}`)),
+          el('span', `status-tag ${statusCls}`, c.status || 'idle')
+        ),
+        c.preview ? el('p', 'muted-xs', c.preview) : null,
+        el('div', 'catalog-tags',
+          c.model ? el('span', 'mini-tag', c.model) : null,
+          c.updated_at ? el('span', 'mini-tag', `${ageLabel(Math.max(0, Date.now() / 1000 - c.updated_at))} ago`) : null
+        )
+      );
+      card.addEventListener('click', () => openAppChatDialog(c));
+      return card;
+    }));
+  }
+
+  const APP_CHAT_CACHE_KEY = 'ab_app_chat_cache_v1';
+  const APP_CHAT_CACHE_MAX = 25;
+
+  function loadAppChatCache() {
+    try {
+      const raw = localStorage.getItem(APP_CHAT_CACHE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function appChatCacheId(chat) {
+    return `${chat.host_id || ''}::${chat.app || ''}::${chat.id || ''}`;
+  }
+
+  function getCachedAppChat(chat) {
+    const cache = loadAppChatCache();
+    return cache[appChatCacheId(chat)] || null;
+  }
+
+  function saveCachedAppChat(chat, messages, note = '') {
+    try {
+      const cache = loadAppChatCache();
+      cache[appChatCacheId(chat)] = {
+        messages: Array.isArray(messages) ? messages : [],
+        note: String(note || ''),
+        updated_at: Number(chat.updated_at || 0),
+        saved_at: Date.now(),
+      };
+      const keys = Object.keys(cache);
+      if (keys.length > APP_CHAT_CACHE_MAX) {
+        keys.sort((a, b) => (cache[a].saved_at || 0) - (cache[b].saved_at || 0));
+        for (const k of keys.slice(0, keys.length - APP_CHAT_CACHE_MAX)) delete cache[k];
+      }
+      localStorage.setItem(APP_CHAT_CACHE_KEY, JSON.stringify(cache));
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+  }
+
+  function renderAppChatTranscript(messages) {
+    const box = $('ac-messages');
+    if (!Array.isArray(messages) || !messages.length) {
+      box.replaceChildren(el('p', 'muted-xs', 'No messages returned yet.'));
+      return;
+    }
+    box.replaceChildren(...messages.map((m) => {
+      const role = m.role || 'assistant';
+      const bodyEl = el('div', 'msg-body');
+      try {
+        if (role === 'tool') {
+          bodyEl.append(el('pre', 'md-pre', el('code', '', m.text || '')));
+        } else {
+          appendMarkdown(bodyEl, m.text || '');
+        }
+      } catch {
+        bodyEl.textContent = m.text || '';
+      }
+      return el('div', `app-turn ${role}`, el('span', 'app-turn-role', role), bodyEl);
+    }));
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function fetchAppChatTranscript(chat, force = false) {
+    const cached = getCachedAppChat(chat);
+    const curUpdated = Number(chat.updated_at || 0);
+    if (cached) {
+      renderAppChatTranscript(cached.messages || []);
+      const cacheFresh = !force && cached.messages && cached.messages.length > 0 && curUpdated > 0 && Number(cached.updated_at || 0) >= curUpdated;
+      $('ac-note').textContent = cacheFresh
+        ? (cached.note || `Cached · ${ageLabel(Math.max(0, (Date.now() - (cached.saved_at || Date.now())) / 1000))} ago (tap Refresh to reload)`)
+        : 'Showing cached copy · checking Mac host…';
+      if (cacheFresh) return;
+    } else {
+      $('ac-messages').replaceChildren(el('p', 'muted-xs', 'Loading from Mac host…'));
+      $('ac-note').textContent = '';
+    }
+    $('ac-error').textContent = '';
+    try {
+      const res = await api(`./api/hosts/${encodeURIComponent(chat.host_id)}/app-chats/action`, {
+        method: 'POST',
+        body: JSON.stringify({ app: chat.app, action: 'read', id: chat.id }),
+      });
+      if (res.state === 'done' && res.result) {
+        const msgs = res.result.messages || [];
+        const note = res.result.note || '';
+        saveCachedAppChat(chat, msgs, note);
+        if (activeAppChat && appChatCacheId(activeAppChat) === appChatCacheId(chat)) {
+          renderAppChatTranscript(msgs);
+          $('ac-note').textContent = note;
+        }
+      } else {
+        $('ac-error').textContent = res.error || `State: ${res.state}`;
+      }
+    } catch (err) {
+      if (cached) {
+        $('ac-note').textContent = `Offline / cached copy (${err.message})`;
+      } else {
+        $('ac-error').textContent = err.message;
+      }
+    }
+  }
+
+  async function openAppChatDialog(chat) {
+    activeAppChat = chat;
+    $('ac-title').textContent = chat.title || chat.id;
+    $('ac-meta').textContent = `${APP_LABELS[chat.app] || chat.app} · ${chat.host_id} · ${chat.id}${chat.cwd ? ` · ${chat.cwd}` : ''}`;
+    $('ac-note').textContent = '';
+    $('ac-error').textContent = '';
+    $('ac-prompt').value = '';
+    $('ac-write-toggle').checked = false;
+    populateModelSelect($('ac-model'), chat.app);
+    $('app-chat-dialog').showModal();
+    await fetchAppChatTranscript(chat, false);
+  }
+
+  function openNewAppChatDialog() {
+    $('nac-error').textContent = '';
+    $('nac-prompt').value = '';
+    $('nac-title-input').value = '';
+    $('nac-write-toggle').checked = false;
+    const hostSel = $('nac-host');
+    const hosts = appChatsData.length ? appChatsData.map((h) => h.host_id) : ((overview && overview.hosts) || []).map((h) => h.host_id);
+    hostSel.replaceChildren(...(hosts.length ? hosts : ['deepak-mac']).map((h) => Object.assign(el('option', '', h), { value: h })));
+    const projSel = $('nac-project');
+    const wsProjs = ((overview && overview.projects) || []).filter((p) => p.kind === 'workspace' && !p.archived);
+    projSel.replaceChildren(
+      Object.assign(el('option', '', 'Scratch folder (no repo)'), { value: '' }),
+      ...wsProjs.map((p) => Object.assign(el('option', '', p.title || p.slug), { value: p.slug }))
+    );
+    populateModelSelect($('nac-model'), $('nac-app').value);
+    $('new-app-chat-dialog').showModal();
+  }
+
+  $('apps-refresh-btn').addEventListener('click', async () => {
+    $('apps-refresh-btn').disabled = true;
+    try {
+      const hosts = appChatsData.length ? appChatsData.map((h) => h.host_id) : ((overview && overview.hosts) || []).map((h) => h.host_id);
+      if (hosts.length) {
+        await api(`./api/hosts/${encodeURIComponent(hosts[0])}/app-chats/action`, {
+          method: 'POST',
+          body: JSON.stringify({ app: 'codex', action: 'refresh' }),
+        });
+      }
+      await loadAppChats();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      $('apps-refresh-btn').disabled = false;
+    }
+  });
+  $('apps-new-btn').addEventListener('click', openNewAppChatDialog);
+  document.querySelectorAll('[data-app-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      appChatFilter = btn.dataset.appFilter || 'all';
+      renderAppChatsView();
+    });
+  });
+  $('nac-app').addEventListener('change', () => populateModelSelect($('nac-model'), $('nac-app').value));
+  $('nac-cancel').addEventListener('click', () => $('new-app-chat-dialog').close());
+  $('new-app-chat-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('nac-submit');
+    btn.disabled = true;
+    $('nac-error').textContent = '';
+    try {
+      const hostId = $('nac-host').value;
+      const body = {
+        app: $('nac-app').value,
+        action: 'start',
+        project: $('nac-project').value || undefined,
+        model: $('nac-model').value || undefined,
+        title: $('nac-title-input').value.trim() || undefined,
+        prompt: $('nac-prompt').value.trim(),
+        mode: $('nac-write-toggle').checked ? 'read_write' : 'read_only',
+      };
+      const res = await api(`./api/hosts/${encodeURIComponent(hostId)}/app-chats/action`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      if (res.state !== 'done') throw new Error(res.error || `State: ${res.state}`);
+      $('new-app-chat-dialog').close();
+      await loadAppChats();
+      if (res.result && res.result.id) {
+        openAppChatDialog({ app: body.app, id: res.result.id, host_id: hostId, title: body.title || res.result.id });
+      }
+    } catch (err) {
+      $('nac-error').textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('ac-close-btn').addEventListener('click', () => $('app-chat-dialog').close());
+  $('ac-refresh-btn').addEventListener('click', () => {
+    if (activeAppChat) fetchAppChatTranscript(activeAppChat, true);
+  });
+  $('ac-send-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activeAppChat) return;
+    const prompt = $('ac-prompt').value.trim();
+    if (!prompt) return;
+    const btn = $('ac-send-btn');
+    btn.disabled = true;
+    $('ac-error').textContent = '';
+    try {
+      const res = await api(`./api/hosts/${encodeURIComponent(activeAppChat.host_id)}/app-chats/action`, {
+        method: 'POST',
+        body: JSON.stringify({
+          app: activeAppChat.app,
+          action: 'send',
+          id: activeAppChat.id,
+          project: activeAppChat.project || undefined,
+          model: $('ac-model').value || undefined,
+          prompt,
+          mode: $('ac-write-toggle').checked ? 'read_write' : 'read_only',
+        }),
+      });
+      if (res.state !== 'done') throw new Error(res.error || `State: ${res.state}`);
+      $('ac-prompt').value = '';
+      const reply = res.result && res.result.reply;
+      const existing = (getCachedAppChat(activeAppChat) || {}).messages || [];
+      const nextMsgs = [...existing, { role: 'user', text: prompt }];
+      if (reply) nextMsgs.push({ role: 'assistant', text: reply });
+      saveCachedAppChat({ ...activeAppChat, updated_at: Date.now() / 1000 }, nextMsgs, '');
+      renderAppChatTranscript(nextMsgs);
+      await loadAppChats();
+    } catch (err) {
+      $('ac-error').textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('ac-stop-btn').addEventListener('click', async () => {
+    if (!activeAppChat) return;
+    try {
+      await api(`./api/hosts/${encodeURIComponent(activeAppChat.host_id)}/app-chats/action`, {
+        method: 'POST',
+        body: JSON.stringify({ app: activeAppChat.app, action: 'stop', id: activeAppChat.id }),
+      });
+      $('ac-note').textContent = 'Stop signal sent.';
+    } catch (err) {
+      $('ac-error').textContent = err.message;
+    }
+  });
+  $('ac-rename-btn').addEventListener('click', async () => {
+    if (!activeAppChat) return;
+    const title = prompt('New chat title:', activeAppChat.title || '');
+    if (!title || !title.trim()) return;
+    try {
+      const res = await api(`./api/hosts/${encodeURIComponent(activeAppChat.host_id)}/app-chats/action`, {
+        method: 'POST',
+        body: JSON.stringify({ app: activeAppChat.app, action: 'rename', id: activeAppChat.id, title: title.trim() }),
+      });
+      if (res.state !== 'done') throw new Error(res.error || 'Rename failed');
+      $('ac-title').textContent = title.trim();
+      await loadAppChats();
+    } catch (err) {
+      $('ac-error').textContent = err.message;
+    }
+  });
+  $('ac-archive-btn').addEventListener('click', async () => {
+    if (!activeAppChat || !confirm(`Archive "${activeAppChat.title || activeAppChat.id}"?`)) return;
+    try {
+      const res = await api(`./api/hosts/${encodeURIComponent(activeAppChat.host_id)}/app-chats/action`, {
+        method: 'POST',
+        body: JSON.stringify({ app: activeAppChat.app, action: 'archive', id: activeAppChat.id }),
+      });
+      if (res.state !== 'done') throw new Error(res.error || 'Archive failed');
+      $('app-chat-dialog').close();
+      await loadAppChats();
+    } catch (err) {
+      $('ac-error').textContent = err.message;
     }
   });
 

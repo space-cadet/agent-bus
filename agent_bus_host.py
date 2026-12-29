@@ -9,6 +9,7 @@ and the host-side capability ceiling. Raw filesystem paths stay local in
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -605,14 +606,135 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def _http_get_json(url: str, token: str, timeout: int = 30) -> dict:
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": USER_AGENT,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def sync_app_chats_once(cfg: dict, base_dir: Path | None = None, push: bool = True) -> dict:
+    import agent_bus_app_chats as app_chats
+
+    bdir = base_dir if base_dir is not None else default_base_dir()
+    payload = app_chats.collect_all_app_chats(bdir)
+    pushed = False
+    if push and cfg.get("server_url"):
+        host_id = str(cfg["host_id"])
+        server_url = str(cfg["server_url"]).rstrip("/")
+        cred = ensure_host_credential(cfg)
+        _http_json(f"{server_url}/api/hosts/{host_id}/app-chats", payload, cred, timeout=20)
+        pushed = True
+    return {"total": len(payload["chats"]), "status": payload["status"], "pushed": pushed}
+
+
+def _host_command_loop(config_path: Path, stop: threading.Event, refresh_event: threading.Event) -> None:
+    import agent_bus_app_chats as app_chats
+
+    while not stop.is_set():
+        try:
+            cfg = json.loads(config_path.read_text(encoding="utf-8"))
+            server_url = str(cfg.get("server_url") or "").rstrip("/")
+            host_id = str(cfg.get("host_id") or "")
+            if not server_url or not host_id:
+                stop.wait(10)
+                continue
+            cred = ensure_host_credential(cfg)
+            res = _http_get_json(
+                f"{server_url}/api/hosts/{host_id}/commands/next?wait=18",
+                cred,
+                timeout=28,
+            )
+            cmd = res.get("command")
+            if not isinstance(cmd, dict):
+                continue
+            cid = int(cmd["id"])
+            app = str(cmd.get("app") or "")
+            action = str(cmd.get("action") or "")
+            payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+            try:
+                out = app_chats.execute_app_chat_action(default_base_dir(), app, action, payload)
+                if action == "refresh":
+                    _http_json(f"{server_url}/api/hosts/{host_id}/app-chats", out, cred, timeout=20)
+                _http_json(
+                    f"{server_url}/api/hosts/{host_id}/commands/{cid}/result",
+                    {"ok": True, "result": out},
+                    cred,
+                    timeout=20,
+                )
+                if action in ("start", "send", "stop", "archive", "rename"):
+                    refresh_event.set()
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    _http_json(
+                        f"{server_url}/api/hosts/{host_id}/commands/{cid}/result",
+                        {"ok": False, "error": str(exc)[:280]},
+                        cred,
+                        timeout=15,
+                    )
+        except Exception as exc:
+            print(f"Host command loop error: {exc}", file=sys.stderr, flush=True)
+            stop.wait(5)
+
+
+def _app_chats_sync_loop(config_path: Path, stop: threading.Event, refresh_event: threading.Event) -> None:
+    while not stop.is_set():
+        interval = 60
+        try:
+            cfg = json.loads(config_path.read_text(encoding="utf-8"))
+            interval = max(20, int(cfg.get("app_chats_interval_sec", 60)))
+            res = sync_app_chats_once(cfg, push=True)
+            print(
+                f"Host app-chats: {res['total']} chats synced (pushed={res['pushed']})",
+                file=sys.stderr,
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"Host app-chats sync error: {exc}", file=sys.stderr, flush=True)
+        refresh_event.wait(interval)
+        refresh_event.clear()
+
+
+def cmd_sync_agy_desktop(_args) -> int:
+    import agent_bus_agy_sync
+
+    ok = agent_bus_agy_sync.sync_agy_desktop()
+    print(json.dumps({"synced": ok}))
+    return 0
+
+
 def cmd_serve(args) -> int:
     stop = threading.Event()
+    refresh_chats = threading.Event()
 
     def _stop(_sig, _frame):
         stop.set()
+        refresh_chats.set()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+
+    chats_thread = None
+    cmd_thread = None
+    if not args.no_push:
+        chats_thread = threading.Thread(
+            target=_app_chats_sync_loop,
+            args=(args.config, stop, refresh_chats),
+            daemon=True,
+        )
+        cmd_thread = threading.Thread(
+            target=_host_command_loop,
+            args=(args.config, stop, refresh_chats),
+            daemon=True,
+        )
+        chats_thread.start()
+        cmd_thread.start()
 
     while not stop.is_set():
         interval = DEFAULT_SCAN_INTERVAL
@@ -628,6 +750,10 @@ def cmd_serve(args) -> int:
         except Exception as exc:
             print(f"Host sync error: {exc}", file=sys.stderr, flush=True)
         stop.wait(interval)
+    if chats_thread is not None:
+        chats_thread.join(timeout=3)
+    if cmd_thread is not None:
+        cmd_thread.join(timeout=3)
     return 0
 
 
@@ -684,6 +810,9 @@ def build_parser() -> argparse.ArgumentParser:
     s_serve = sub.add_parser("serve", help="Run periodic host discovery & VPS sync loop")
     s_serve.add_argument("--no-push", action="store_true")
     s_serve.set_defaults(func=cmd_serve)
+
+    s_agy = sub.add_parser("sync-agy-desktop", help="Write ANTIGRAVITY_LS_ADDRESS/CSRF token to ~/.agent-bus/agy-desktop.json (0600)")
+    s_agy.set_defaults(func=cmd_sync_agy_desktop)
     return p
 
 

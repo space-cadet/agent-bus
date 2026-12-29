@@ -247,4 +247,115 @@ class HubClientTest {
         assertTrue(ChatHtml.TEMPLATE.contains("onJsError"))
         assertTrue(ChatHtml.TEMPLATE.contains("md-fallback"))
     }
+
+    @Test
+    fun parseInstanceTelemetryActivityAndDeliveries() {
+        val raw = """
+            {
+              "generated_at": "2026-12-27T22:20:00+05:30",
+              "counts": {"projects": 1, "active_sessions": 0, "blocked_sessions": 0, "needs_input": 0, "unread": 0, "active_locks": 0},
+              "sessions": [],
+              "projects": [],
+              "attention": [],
+              "instances": [{
+                "instance_id": "codex@mac:room1",
+                "agent": "codex",
+                "location": "mac",
+                "online": true,
+                "state": "busy",
+                "age_sec": 3,
+                "autonomy": "auto",
+                "capabilities": {"wake_mode": "cli"},
+                "activity": {
+                  "project": "agent-bus",
+                  "thread_id": "room-1",
+                  "message_id": 42,
+                  "sender": "deepak",
+                  "workspace_access": "read_only",
+                  "model": "gpt-6.3-astra"
+                },
+                "last_turn": {
+                  "status": "ok",
+                  "model": "gpt-6.3-astra",
+                  "duration_sec": 5.4,
+                  "usage": {"total_tokens": 1200}
+                },
+                "telemetry": {
+                  "default_model": "gpt-6.3-astra",
+                  "models": ["gpt-6.3-astra", "gpt-6.2-sol"],
+                  "models_source": "codex_app_server",
+                  "plan": "plus",
+                  "quotas": [{"label": "5h window", "window_mins": 300, "used_percent": 67.0, "resets_at": 1798398357.0}],
+                  "quota_source": "codex_app_server",
+                  "quota_updated_at": 1798390000.0
+                }
+              }],
+              "active_deliveries": [{
+                "delivery_id": 7,
+                "project": "agent-bus",
+                "thread_id": "room-1",
+                "message_id": 42,
+                "sender": "deepak",
+                "agent": "codex",
+                "instance_id": "codex@mac:room1",
+                "state": "processing",
+                "workspace_access": "read_only"
+              }],
+              "queued_by_agent": {"neon": 2}
+            }
+        """.trimIndent()
+        val snap = BusCache.parseOverview(raw, 1000L)
+        assertEquals(1, snap.instances.size)
+        val inst = snap.instances[0]
+        assertEquals("busy", inst.state)
+        assertEquals("room-1", inst.activity?.threadId)
+        assertEquals(42, inst.activity?.messageId)
+        assertEquals(1200, inst.lastTurn?.totalTokens)
+        assertEquals("plus", inst.telemetry?.plan)
+        assertEquals(2, inst.telemetry?.models?.size)
+        assertEquals(67.0, inst.telemetry?.quotas?.get(0)?.usedPercent ?: 0.0, 0.01)
+        assertEquals(1, snap.activeDeliveries.size)
+        assertEquals(2, snap.queuedByAgent["neon"])
+    }
+
+    @Test
+    fun parseAppChatsAndActionResult() {
+        val raw = """
+            {
+              "hosts": [{
+                "host_id": "deepak-mac",
+                "label": "Mac",
+                "max_mode": "read_write",
+                "host_online": true,
+                "status": {
+                  "codex": {"available": true, "count": 2, "error": ""},
+                  "agy-desktop": {"available": false, "count": 0, "error": "hook not refreshed"}
+                },
+                "chats": [{
+                  "app": "codex",
+                  "id": "thr-1",
+                  "title": "Fix bug",
+                  "preview": "checking logs",
+                  "project": "agent-bus",
+                  "model": "gpt-6.3-astra",
+                  "status": "running",
+                  "updated_at": 1798527950.0
+                }]
+              }]
+            }
+        """.trimIndent()
+        val hosts = BusCache.parseAppChats(raw)
+        assertEquals(1, hosts.size)
+        assertEquals(2, hosts[0].statuses["codex"]?.count)
+        assertEquals(false, hosts[0].statuses["agy-desktop"]?.available)
+        assertEquals("thr-1", hosts[0].chats[0].id)
+        assertEquals("running", hosts[0].chats[0].status)
+
+        val act = BusCache.parseAppChatActionResult(
+            """{"id": 9, "state": "done", "result": {"id": "thr-1", "reply": "All set", "messages": [{"role": "user", "text": "hi"}]}}"""
+        )
+        assertEquals("done", act.state)
+        assertEquals("All set", act.reply)
+        assertEquals(1, act.messages.size)
+    }
 }

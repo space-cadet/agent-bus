@@ -963,3 +963,148 @@ class BridgeHandleTests(unittest.TestCase):
             self.assertEqual(counter_file.read_text().strip(), "2")
             self.assertEqual(len(bus1.posts), 1)
             self.assertEqual(len(bus2.posts), 1)
+
+    def test_extract_stream_meta_and_collectors(self):
+        # Codex stream metadata
+        codex_stream = "\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "thr-99"}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "hello codex"}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 120, "output_tokens": 30, "cached_input_tokens": 50}}),
+        ])
+        text, tid, meta = bridge.extract_codex_json_with_meta(codex_stream)
+        self.assertEqual((text, tid), ("hello codex", "thr-99"))
+        self.assertEqual(meta["usage"]["total_tokens"], 150)
+        self.assertEqual(meta["usage"]["cache_read_tokens"], 50)
+
+        # Claude stream-json metadata
+        claude_stream = "\n".join([
+            json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-6"}),
+            json.dumps({"type": "rate_limit_event", "rate_limit_info": {"five_hour": {"used_percentage": 42.5, "resets_at": 1800000000}}}),
+            json.dumps({
+                "type": "result",
+                "result": "hello claude",
+                "duration_ms": 2500,
+                "total_cost_usd": 0.015,
+                "usage": {"input_tokens": 200, "output_tokens": 40, "output_tokens_details": {"thinking_tokens": 12}},
+                "is_error": False,
+            }),
+        ])
+        ctext, cmeta = bridge.extract_claude_json_with_meta(claude_stream)
+        self.assertEqual(ctext, "hello claude")
+        self.assertEqual(cmeta["model"], "claude-opus-5-6")
+        self.assertEqual(cmeta["duration_sec"], 2.5)
+        self.assertEqual(cmeta["usage"]["total_tokens"], 240)
+        self.assertEqual(cmeta["usage"]["thinking_tokens"], 12)
+        self.assertEqual(cmeta["usage"]["cost_usd"], 0.015)
+        parsed_q = bridge._parse_rate_limits_dict(cmeta["rate_limits"])
+        self.assertEqual(parsed_q[0]["used_percent"], 42.5)
+
+        # Claude auth expired error mapping
+        claude_err = json.dumps({
+            "type": "result",
+            "result": "billing error",
+            "is_error": True,
+            "api_error_code": "oauth_not_allowed_for_organization",
+        })
+        with self.assertRaisesRegex(RuntimeError, "Adapter authentication expired"):
+            bridge.extract_claude_json_with_meta(claude_err)
+
+        # Agy stream-json metadata
+        agy_stream = json.dumps({
+            "event": "result",
+            "result": {
+                "conversation_id": "conv-1",
+                "status": "OK",
+                "response": "hello agy",
+                "duration_seconds": 1.8,
+                "usage": {"input_tokens": 80, "output_tokens": 20, "thinking_tokens": 5, "total_tokens": 105},
+            },
+        })
+        atext, acid, ameta = bridge.extract_agy_json_with_meta(agy_stream)
+        self.assertEqual((atext, acid), ("hello agy", "conv-1"))
+        self.assertEqual(ameta["duration_sec"], 1.8)
+        self.assertEqual(ameta["usage"]["total_tokens"], 105)
+
+        # Claude local cache collector + statusLine dump + stats cache (zero live network calls)
+        with tempfile.TemporaryDirectory() as td:
+            c_home = Path(td) / "claude-home"
+            bus_base = Path(td) / "bus"
+            (c_home / "cache" / "model-catalog").mkdir(parents=True)
+            (bus_base / "telemetry").mkdir(parents=True)
+            (c_home / "cache" / "model-catalog" / "acct-cc.json").write_text(json.dumps({
+                "fetchedAt": 1798000000000,
+                "catalog": {
+                    "config": {"models": [{"id": "claude-opus-5-6"}, {"id": "claude-sonnet-5-6"}]},
+                    "state": {"model": "claude-opus-5-6"},
+                },
+            }))
+            (bus_base / "telemetry" / "claude.json").write_text(json.dumps({
+                "rate_limits": {
+                    "five_hour": {"used_percentage": 23.0, "resets_at": 1800000000},
+                    "seven_day": {"used_percentage": 41.0, "resets_at": 1800500000},
+                },
+            }))
+            (c_home / "stats-cache.json").write_text(json.dumps({
+                "lastComputedDate": "2026-12-24",
+                "totalSessions": 10,
+                "totalMessages": 200,
+                "modelUsage": {"claude-opus-5-6": {"inputTokens": 500, "outputTokens": 250}},
+            }))
+            snap = bridge.collect_claude_telemetry("", base_dir=bus_base, claude_home=c_home)
+            self.assertEqual(snap["models"], ["claude-opus-5-6", "claude-sonnet-5-6"])
+            self.assertEqual(snap["default_model"], "claude-opus-5-6")
+            self.assertEqual(snap["quota_source"], "claude_statusline")
+            self.assertEqual(len(snap["quotas"]), 2)
+            self.assertEqual(snap["usage_summary"]["total_tokens"], 750)
+
+        # Agy models/usage parser helpers
+        models = bridge._parse_agy_models_output("Fetching available models...\n- gemini-helium\ngemini-carbon  (default)\n")
+        self.assertEqual(models, ["gemini-helium", "gemini-carbon"])
+        quotas, plan = bridge._parse_agy_usage_json({
+            "plan": "pro",
+            "buckets": [{"name": "Daily", "remaining_fraction": 0.25, "resets_at": 1800000000}],
+        })
+        self.assertEqual(plan, "pro")
+        self.assertEqual(quotas[0]["used_percent"], 75.0)
+
+        # Real agy 1.6.4 nested command.data.groups[].buckets[] shape with ISO reset_time
+        real_agy_quotas, _ = bridge._parse_agy_usage_json({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.834, "reset_time": "2027-01-02T17:55:04Z"},
+                                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.912, "reset_time": "2026-12-27T21:40:32Z"},
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
+                                {"id": "3p-5h", "window": "5h", "remaining_fraction": 1},
+                            ],
+                        },
+                    ]
+                },
+            },
+        })
+        self.assertEqual(len(real_agy_quotas), 4)
+        self.assertEqual(real_agy_quotas[0]["label"], "Gemini · 7d")
+        self.assertEqual(real_agy_quotas[0]["used_percent"], 16.6)
+        self.assertEqual(real_agy_quotas[0]["window_mins"], 10080)
+        self.assertGreater(real_agy_quotas[0]["resets_at"], 1798000000)
+        self.assertEqual(real_agy_quotas[1]["label"], "Gemini · 5h")
+        self.assertEqual(real_agy_quotas[1]["used_percent"], 8.8)
+        self.assertEqual(real_agy_quotas[2]["label"], "Claude/GPT · 7d")
+        self.assertEqual(real_agy_quotas[2]["used_percent"], 0.0)
+
+        # Live agy CLI sign-in-required error handled gracefully
+        with patch("agent_bus_bridge.subprocess.run") as mock_run:
+            mock_run.return_value = type("R", (), {"returncode": 1, "stdout": "", "stderr": "Error: Please sign in to view available models."})()
+            asnap = bridge.collect_agy_telemetry("/usr/local/bin/agy")
+            self.assertIn("not signed in", asnap["probe_error"])
+            self.assertEqual(mock_run.call_count, 1)

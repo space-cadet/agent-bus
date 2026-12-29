@@ -8,6 +8,7 @@ import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -264,6 +265,115 @@ object Ui {
         applyState(initialMode)
         return picker
     }
+
+    fun chip(
+        ctx: Context,
+        label: String,
+        textColorRes: Int = R.color.app_text,
+        borderColorRes: Int = R.color.app_border,
+        bgColorRes: Int = R.color.app_card_alt,
+    ): TextView = TextView(ctx).apply {
+        text = label
+        textSize = 11f
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setTextColor(ctx.getColor(textColorRes))
+        setPadding(dp(ctx, 7), dp(ctx, 3), dp(ctx, 7), dp(ctx, 3))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(ctx, 6).toFloat()
+            setColor(ctx.getColor(bgColorRes))
+            setStroke(dp(ctx, 1), ctx.getColor(borderColorRes))
+        }
+    }
+
+    fun quotaBar(ctx: Context, usedPercent: Double, fillColorRes: Int): View {
+        val clamped = usedPercent.coerceIn(0.0, 100.0).toFloat()
+        val track = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(ctx, 99).toFloat()
+                setColor(ctx.getColor(R.color.app_bg))
+                setStroke(dp(ctx, 1), ctx.getColor(R.color.app_border))
+            }
+        }
+        val fill = View(ctx).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(ctx, 99).toFloat()
+                setColor(ctx.getColor(fillColorRes))
+            }
+        }
+        val h = dp(ctx, 6)
+        if (clamped > 0f) {
+            track.addView(fill, LinearLayout.LayoutParams(0, h, clamped))
+        }
+        if (clamped < 100f) {
+            track.addView(View(ctx), LinearLayout.LayoutParams(0, h, 100f - clamped))
+        }
+        return track
+    }
+
+    class FlowLayout(ctx: Context, private val hGapPx: Int, private val vGapPx: Int) : ViewGroup(ctx) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val maxW = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+                Int.MAX_VALUE
+            } else {
+                (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+            }
+            var rowW = 0
+            var rowH = 0
+            var totalH = paddingTop + paddingBottom
+            var maxRowW = 0
+            val childWSpec = MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST)
+            val childHSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            for (i in 0 until childCount) {
+                val c = getChildAt(i)
+                if (c.visibility == View.GONE) continue
+                c.measure(childWSpec, childHSpec)
+                val cw = c.measuredWidth
+                val ch = c.measuredHeight
+                if (rowW > 0 && rowW + hGapPx + cw > maxW) {
+                    maxRowW = maxOf(maxRowW, rowW)
+                    totalH += rowH + vGapPx
+                    rowW = cw
+                    rowH = ch
+                } else {
+                    rowW = if (rowW == 0) cw else rowW + hGapPx + cw
+                    rowH = maxOf(rowH, ch)
+                }
+            }
+            if (rowW > 0) {
+                maxRowW = maxOf(maxRowW, rowW)
+                totalH += rowH
+            }
+            val finalW = resolveSize(maxRowW + paddingLeft + paddingRight, widthMeasureSpec)
+            val finalH = resolveSize(totalH, heightMeasureSpec)
+            setMeasuredDimension(finalW, finalH)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val maxW = (r - l - paddingLeft - paddingRight).coerceAtLeast(0)
+            var x = paddingLeft
+            var y = paddingTop
+            var rowH = 0
+            for (i in 0 until childCount) {
+                val c = getChildAt(i)
+                if (c.visibility == View.GONE) continue
+                val cw = c.measuredWidth
+                val ch = c.measuredHeight
+                if (x > paddingLeft && x - paddingLeft + cw > maxW) {
+                    x = paddingLeft
+                    y += rowH + vGapPx
+                    rowH = 0
+                }
+                c.layout(x, y, x + cw, y + ch)
+                x += cw + hGapPx
+                rowH = maxOf(rowH, ch)
+            }
+        }
+    }
+
+    fun flowLayout(ctx: Context, hGapDp: Int = 5, vGapDp: Int = 5): FlowLayout =
+        FlowLayout(ctx, dp(ctx, hGapDp), dp(ctx, vGapDp))
 
     fun LinearLayout.add(v: View, width: Int = MATCH_PARENT, top: Int = 0) {
         addView(v, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = dp(context, top) })

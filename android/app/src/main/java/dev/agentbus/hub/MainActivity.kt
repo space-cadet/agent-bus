@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var tabChats: TextView
     private lateinit var tabProjects: TextView
     private lateinit var tabAgents: TextView
+    private lateinit var tabApps: TextView
     private lateinit var listBox: LinearLayout
 
     private var activeTab = "chats"
@@ -55,6 +56,10 @@ class MainActivity : Activity() {
     private var wsDraftTeam: MutableSet<String>? = null
     private var wsDraftAuth: MutableMap<String, String>? = null
     private var wsDraftDirty = false
+    private val expandedModels = mutableSetOf<String>()
+    private var appChatHosts: List<AppChatHostSnapshot> = emptyList()
+    private var appChatFilter = "all"
+    private var appChatsLoading = false
     private var lastSnapshot: OverviewSnapshot? = null
     private var chatEntries: List<ChatEntry> = emptyList()
     private var didInitialSync = false
@@ -113,9 +118,11 @@ class MainActivity : Activity() {
         tabChats = makeTab("Chats") { activeTab = "chats"; renderCurrentTab() }
         tabProjects = makeTab("Projects") { activeTab = "projects"; renderCurrentTab() }
         tabAgents = makeTab("Agents") { activeTab = "agents"; renderCurrentTab() }
+        tabApps = makeTab("Apps") { activeTab = "apps"; renderCurrentTab(); fetchAppChatsAsync(force = false) }
         tabBar.addView(tabChats, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         tabBar.addView(tabProjects, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         tabBar.addView(tabAgents, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        tabBar.addView(tabApps, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         contentBox.add(tabBar, top = 12)
 
         listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -135,9 +142,12 @@ class MainActivity : Activity() {
 
     private fun makeTab(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
-        textSize = 12.5f
+        textSize = 11.5f
+        maxLines = 1
+        setSingleLine(true)
+        ellipsize = android.text.TextUtils.TruncateAt.END
         gravity = Gravity.CENTER
-        setPadding(Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8))
+        setPadding(Ui.dp(context, 4), Ui.dp(context, 8), Ui.dp(context, 4), Ui.dp(context, 8))
         setOnClickListener { onClick() }
     }
 
@@ -296,9 +306,16 @@ class MainActivity : Activity() {
         if (c.activeLocks > 0) addStat("${c.activeLocks} locks", R.color.app_accent)
 
         if (snap.instances.isNotEmpty()) {
-            agentsLine.text = snap.instances.joinToString("  ·  ") {
-                val label = if (it.location.isNotBlank()) "${it.agent}@${it.location}" else it.agent
-                "${if (it.online) "●" else "○"} $label"
+            agentsLine.text = snap.instances.joinToString("  ·  ") { inst ->
+                val label = if (inst.location.isNotBlank()) "${inst.agent}@${inst.location}" else inst.agent
+                val ad = snap.activeDeliveries.firstOrNull { it.instanceId == inst.instanceId || (it.instanceId.isBlank() && it.agent == inst.agent) }
+                val busy = inst.online && (inst.state == "busy" || inst.activity != null || ad != null)
+                val glyph = when {
+                    !inst.online -> "○"
+                    busy -> "◐"
+                    else -> "●"
+                }
+                "$glyph\u00A0$label"
             }
             agentsLine.visibility = View.VISIBLE
         } else if (snap.connectedAgents.isNotEmpty()) {
@@ -327,6 +344,8 @@ class MainActivity : Activity() {
         tabProjects.text = "Projects (${snap.projects.count { !it.archived }})"
         val agentCount = if (snap.instances.isNotEmpty()) snap.instances.size else snap.connectedAgents.size
         tabAgents.text = "Agents ($agentCount)"
+        val appChatCount = appChatHosts.sumOf { it.chats.size }
+        tabApps.text = if (appChatCount > 0) "Apps ($appChatCount)" else "Apps"
         renderCurrentTab()
     }
 
@@ -335,11 +354,426 @@ class MainActivity : Activity() {
         styleTab(tabChats, activeTab == "chats")
         styleTab(tabProjects, activeTab == "projects")
         styleTab(tabAgents, activeTab == "agents")
+        styleTab(tabApps, activeTab == "apps")
         listBox.removeAllViews()
         when (activeTab) {
             "chats" -> renderChats(snap)
             "projects" -> renderProjects(snap)
-            else -> renderAgents(snap)
+            "agents" -> renderAgents(snap)
+            else -> renderAppChats(snap)
+        }
+    }
+
+    private fun appLabel(key: String): String = when (key) {
+        "codex" -> "Codex"
+        "agy-desktop" -> "AGY Desk"
+        "agy-cli" -> "AGY CLI"
+        "claude" -> "Claude"
+        else -> key
+    }
+
+    private fun modelsForApp(appKey: String): List<String> {
+        val snap = lastSnapshot ?: return emptyList()
+        val wantAgent = when (appKey) {
+            "codex" -> "codex"
+            "claude" -> "claude"
+            else -> "neon"
+        }
+        return snap.instances.firstOrNull { it.agent == wantAgent && it.telemetry?.models?.isNotEmpty() == true }
+            ?.telemetry?.models ?: emptyList()
+    }
+
+    private fun fetchAppChatsAsync(force: Boolean) {
+        if (appChatsLoading && !force) return
+        appChatsLoading = true
+        Thread {
+            if (force) {
+                val hid = appChatHosts.firstOrNull()?.hostId ?: lastSnapshot?.hosts?.firstOrNull()?.hostId
+                if (!hid.isNullOrBlank()) {
+                    AgentBusClient.appChatAction(
+                        applicationContext,
+                        hid,
+                        org.json.JSONObject().put("app", "codex").put("action", "refresh"),
+                    )
+                }
+            }
+            val res = AgentBusClient.fetchAppChats(applicationContext)
+            runOnUiThread {
+                appChatsLoading = false
+                res.onSuccess {
+                    appChatHosts = it
+                    val cnt = it.sumOf { h -> h.chats.size }
+                    tabApps.text = if (cnt > 0) "Apps ($cnt)" else "Apps"
+                    if (activeTab == "apps") renderCurrentTab()
+                }.onFailure { err ->
+                    if (activeTab == "apps") {
+                        Toast.makeText(this, err.message ?: "Failed to load app chats", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun renderAppChats(snap: OverviewSnapshot) {
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                Ui.text(context, "NATIVE APP CHATS", 11.5f, R.color.app_dim, bold = true),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+            )
+            addView(Ui.button(context, "Refresh") { fetchAppChatsAsync(force = true) })
+            addView(
+                Ui.button(context, "+ New", primary = true) { showNewAppChatDialog(snap) },
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = Ui.dp(context, 6) },
+            )
+        }
+        listBox.add(actionsRow)
+
+        val statusFlow = Ui.flowLayout(this, hGapDp = 5, vGapDp = 5)
+        for (h in appChatHosts) {
+            for (k in listOf("codex", "agy-desktop", "agy-cli", "claude")) {
+                val st = h.statuses[k] ?: continue
+                val ok = st.available && h.hostOnline
+                val label = "${appLabel(k)}: ${if (ok) "${st.count}" else st.error.ifBlank { "offline" }.take(28)}"
+                statusFlow.addView(
+                    Ui.chip(
+                        this,
+                        label,
+                        textColorRes = if (ok) R.color.app_green else R.color.app_amber,
+                        borderColorRes = if (ok) R.color.app_green else R.color.app_amber,
+                    )
+                )
+            }
+        }
+        if (statusFlow.childCount > 0) listBox.add(statusFlow, top = 8)
+
+        val filterFlow = Ui.flowLayout(this, hGapDp = 5, vGapDp = 5)
+        for ((k, lbl) in listOf("all" to "All", "codex" to "Codex", "agy-desktop" to "AGY Desk", "agy-cli" to "AGY CLI", "claude" to "Claude")) {
+            val active = appChatFilter == k
+            filterFlow.addView(
+                Ui.chip(
+                    this,
+                    lbl,
+                    textColorRes = if (active) R.color.app_bg else R.color.app_text,
+                    borderColorRes = if (active) R.color.app_accent else R.color.app_border,
+                    bgColorRes = if (active) R.color.app_accent else R.color.app_card_alt,
+                ).apply {
+                    setOnClickListener { appChatFilter = k; renderCurrentTab() }
+                }
+            )
+        }
+        listBox.add(filterFlow, top = 8)
+
+        val allChats = appChatHosts.flatMap { it.chats }
+        val filtered = if (appChatFilter == "all") allChats else allChats.filter { it.app == appChatFilter }
+        if (filtered.isEmpty()) {
+            val msg = if (appChatsLoading) "Loading app chats from Mac host…" else if (allChats.isEmpty()) "No app chats synced yet." else "No chats for this filter."
+            listBox.add(Ui.card(this).apply { add(Ui.text(context, msg, 13f, R.color.app_dim)) }, top = 10)
+            return
+        }
+        for (c in filtered) {
+            val stColor = when (c.status) {
+                "running" -> R.color.app_green
+                "idle" -> R.color.app_accent
+                else -> R.color.app_dim
+            }
+            val card = Ui.card(this).apply {
+                val topRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    addView(
+                        Ui.text(context, c.title, 14f, bold = true, maxLines = 2),
+                        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
+                    )
+                    addView(Ui.pill(context, c.status.uppercase(), stColor))
+                }
+                add(topRow)
+                val meta = listOfNotNull(
+                    appLabel(c.app),
+                    c.project.ifBlank { c.cwd.ifBlank { c.hostId } },
+                    c.model.ifBlank { null },
+                    if (c.updatedAt > 0.0) "${fmtAgeSec(System.currentTimeMillis() / 1000.0 - c.updatedAt)} ago" else null,
+                ).joinToString(" · ")
+                add(Ui.text(context, meta, 11.5f, R.color.app_dim, maxLines = 1), top = 4)
+                if (c.preview.isNotBlank()) {
+                    add(Ui.text(context, c.preview, 12f, R.color.app_text, maxLines = 2), top = 4)
+                }
+                setOnClickListener { openAppChat(c) }
+            }
+            listBox.add(card, top = 8)
+        }
+    }
+
+    private fun openAppChat(chat: AppChatItem) {
+        val i = Intent(this, AppChatActivity::class.java)
+            .putExtra("host_id", chat.hostId)
+            .putExtra("app", chat.app)
+            .putExtra("id", chat.id)
+            .putExtra("title", chat.title)
+            .putExtra("project", chat.project)
+            .putExtra("model", chat.model)
+            .putExtra("cwd", chat.cwd)
+            .putExtra("updated_at", chat.updatedAt)
+        startActivity(i)
+    }
+
+    private fun showAppChatDialog(chat: AppChatItem) {
+        val dlg = android.app.Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui.dp(context, 16)
+            setPadding(p, Ui.dp(context, 14), p, Ui.dp(context, 14))
+            background = GradientDrawable().apply {
+                cornerRadius = Ui.dp(context, 16).toFloat()
+                setColor(context.getColor(R.color.app_card))
+                setStroke(Ui.dp(context, 1), context.getColor(R.color.app_border))
+            }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                Ui.text(context, chat.title, 15f, R.color.app_text, bold = true, maxLines = 2),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
+            )
+            addView(Ui.iconButton(context, "×") { dlg.dismiss() })
+        }
+        root.add(header)
+        val metaLine = listOfNotNull(
+            appLabel(chat.app),
+            chat.project.ifBlank { chat.cwd.ifBlank { chat.hostId } },
+            chat.model.ifBlank { null },
+        ).joinToString(" · ")
+        root.add(Ui.text(this, metaLine, 11f, R.color.app_dim, maxLines = 1), top = 2)
+
+        val msgCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8))
+            add(Ui.text(context, "Loading from Mac host…", 12f, R.color.app_dim))
+        }
+        val scroll = ScrollView(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = Ui.dp(context, 10).toFloat()
+                setColor(context.getColor(R.color.app_bg))
+                setStroke(Ui.dp(context, 1), context.getColor(R.color.app_border))
+            }
+            addView(msgCol, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, Ui.dp(this, 320)).apply { topMargin = Ui.dp(this@MainActivity, 10) })
+
+        fun addBubble(role: String, text: String) {
+            val isUser = role == "user"
+            val isTool = role == "tool"
+            val bubble = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(Ui.dp(context, 9), Ui.dp(context, 7), Ui.dp(context, 9), Ui.dp(context, 7))
+                background = GradientDrawable().apply {
+                    cornerRadius = Ui.dp(context, 8).toFloat()
+                    setColor(if (isUser) 0x2660A5FA else context.getColor(R.color.app_card_alt))
+                    setStroke(Ui.dp(context, 1), if (isUser) 0x5560A5FA else context.getColor(R.color.app_border))
+                }
+                add(Ui.text(context, role.uppercase(), 10f, if (isUser) R.color.app_accent else R.color.app_dim, bold = true))
+                val bodyTv = Ui.text(context, text, if (isTool) 11f else 12.5f, if (isTool) R.color.app_dim else R.color.app_text)
+                if (isTool) bodyTv.typeface = Typeface.MONOSPACE
+                add(bodyTv, top = 2)
+            }
+            msgCol.add(bubble, top = if (msgCol.childCount == 0) 0 else 7)
+        }
+
+        val promptInput = EditText(this).apply {
+            hint = "Send follow-up message…"
+            textSize = 13f
+            setTextColor(getColor(R.color.app_text))
+            setHintTextColor(getColor(R.color.app_dim))
+            setPadding(Ui.dp(context, 10), Ui.dp(context, 8), Ui.dp(context, 10), Ui.dp(context, 8))
+            background = GradientDrawable().apply {
+                cornerRadius = Ui.dp(context, 8).toFloat()
+                setColor(context.getColor(R.color.app_bg))
+                setStroke(Ui.dp(context, 1), context.getColor(R.color.app_border))
+            }
+            minLines = 2
+            maxLines = 4
+        }
+        root.add(promptInput, top = 10)
+        val writeBox = CheckBox(this).apply {
+            text = "Allow write / edits (default: read-only)"
+            textSize = 12f
+            setTextColor(getColor(R.color.app_text))
+        }
+        root.add(writeBox, top = 4)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val stopBtn = Ui.button(this, "Stop") {
+            Thread {
+                val res = AgentBusClient.appChatAction(
+                    applicationContext,
+                    chat.hostId,
+                    org.json.JSONObject().put("app", chat.app).put("action", "stop").put("id", chat.id),
+                )
+                runOnUiThread {
+                    Toast.makeText(this, if (res.isSuccess) "Stop sent" else (res.exceptionOrNull()?.message ?: "Stop failed"), Toast.LENGTH_SHORT).show()
+                }
+            }.start()
+        }
+        val sendBtn = Ui.button(this, "Send", primary = true) { }
+        btnRow.addView(stopBtn)
+        btnRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        btnRow.addView(Ui.button(this, "Close") { dlg.dismiss() })
+        btnRow.addView(sendBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = Ui.dp(this@MainActivity, 6) })
+        root.add(btnRow, top = 8)
+
+        dlg.setContentView(root)
+        dlg.window?.let { w ->
+            w.setBackgroundDrawableResource(android.R.color.transparent)
+            val width = (resources.displayMetrics.widthPixels * 0.94).toInt()
+            w.setLayout(width, WRAP_CONTENT)
+        }
+        dlg.show()
+
+        Thread {
+            val res = AgentBusClient.appChatAction(
+                applicationContext,
+                chat.hostId,
+                org.json.JSONObject().put("app", chat.app).put("action", "read").put("id", chat.id),
+            )
+            runOnUiThread {
+                msgCol.removeAllViews()
+                res.onSuccess { r ->
+                    if (r.messages.isNotEmpty()) {
+                        for (m in r.messages) addBubble(m.role, m.text)
+                    }
+                    if (r.note.isNotBlank()) {
+                        msgCol.add(Ui.text(this, r.note, 11.5f, R.color.app_dim), top = if (msgCol.childCount == 0) 0 else 6)
+                    }
+                    if (msgCol.childCount == 0) {
+                        msgCol.add(Ui.text(this, "No messages returned.", 12f, R.color.app_dim))
+                    }
+                    scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                }.onFailure { err ->
+                    msgCol.add(Ui.text(this, "Error: ${err.message}", 12f, R.color.app_amber))
+                }
+            }
+        }.start()
+
+        sendBtn.setOnClickListener {
+            val msg = promptInput.text.toString().trim()
+            if (msg.isEmpty()) return@setOnClickListener
+            sendBtn.isEnabled = false
+            sendBtn.text = "Sending…"
+            val body = org.json.JSONObject()
+                .put("app", chat.app)
+                .put("action", "send")
+                .put("id", chat.id)
+                .put("prompt", msg)
+                .put("mode", if (writeBox.isChecked) "read_write" else "read_only")
+            if (chat.project.isNotBlank()) body.put("project", chat.project)
+            Thread {
+                val res = AgentBusClient.appChatAction(applicationContext, chat.hostId, body)
+                runOnUiThread {
+                    sendBtn.isEnabled = true
+                    sendBtn.text = "Send"
+                    res.onSuccess { r ->
+                        promptInput.setText("")
+                        addBubble("user", msg)
+                        if (r.reply.isNotBlank()) addBubble("assistant", r.reply)
+                        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                        fetchAppChatsAsync(force = false)
+                    }.onFailure { err ->
+                        Toast.makeText(this, err.message ?: "Send failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun showNewAppChatDialog(snap: OverviewSnapshot) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 18), Ui.dp(context, 10), Ui.dp(context, 18), 0)
+        }
+        val apps = listOf("codex" to "Codex (Desktop + CLI)", "agy-cli" to "Antigravity CLI (agy)", "agy-desktop" to "Antigravity Desktop", "claude" to "Claude Code")
+        val appSpin = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, apps.map { it.second })
+        }
+        val wsProjs = snap.projects.filter { it.kind == "workspace" && !it.archived }
+        val projSpin = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("Scratch folder (no repo)") + wsProjs.map { it.title.ifBlank { it.slug } })
+        }
+        val modelSpin = Spinner(this)
+        fun syncModels(appKey: String) {
+            val ms = listOf("Default model") + modelsForApp(appKey)
+            modelSpin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ms)
+        }
+        syncModels(apps[0].first)
+        appSpin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) = syncModels(apps[pos].first)
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        val promptInput = EditText(this).apply {
+            hint = "What should the agent do?"
+            setTextColor(getColor(R.color.app_text))
+            setHintTextColor(getColor(R.color.app_dim))
+            minLines = 3
+        }
+        val writeBox = CheckBox(this).apply {
+            text = "Allow write / edits (default: read-only)"
+            textSize = 12f
+            setTextColor(getColor(R.color.app_text))
+        }
+        box.add(Ui.text(this, "App", 12f, R.color.app_dim))
+        box.add(appSpin, top = 2)
+        box.add(Ui.text(this, "Workspace", 12f, R.color.app_dim), top = 8)
+        box.add(projSpin, top = 2)
+        box.add(Ui.text(this, "Model", 12f, R.color.app_dim), top = 8)
+        box.add(modelSpin, top = 2)
+        box.add(promptInput, top = 8)
+        box.add(writeBox, top = 4)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("New App Chat")
+            .setView(box)
+            .setPositiveButton("Start", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dlg.show()
+
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val prompt = promptInput.text.toString().trim()
+            if (prompt.isEmpty()) return@setOnClickListener
+            val hid = appChatHosts.firstOrNull()?.hostId ?: snap.hosts.firstOrNull()?.hostId ?: "deepak-mac"
+            val appKey = apps[appSpin.selectedItemPosition].first
+            val projSlug = if (projSpin.selectedItemPosition > 0) wsProjs[projSpin.selectedItemPosition - 1].slug else ""
+            val model = if (modelSpin.selectedItemPosition > 0) modelSpin.selectedItem.toString() else ""
+            val body = org.json.JSONObject()
+                .put("app", appKey)
+                .put("action", "start")
+                .put("prompt", prompt)
+                .put("mode", if (writeBox.isChecked) "read_write" else "read_only")
+            if (projSlug.isNotBlank()) body.put("project", projSlug)
+            if (model.isNotBlank()) body.put("model", model)
+            val btn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+            btn.isEnabled = false
+            Thread {
+                val res = AgentBusClient.appChatAction(applicationContext, hid, body)
+                runOnUiThread {
+                    btn.isEnabled = true
+                    res.onSuccess { r ->
+                        if (r.state == "done") {
+                            dlg.dismiss()
+                            fetchAppChatsAsync(force = false)
+                            Toast.makeText(this, "Started ${appLabel(appKey)} chat", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this, r.error.ifBlank { "State: ${r.state}" }, Toast.LENGTH_LONG).show()
+                        }
+                    }.onFailure { err ->
+                        Toast.makeText(this, err.message ?: "Failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
         }
     }
 
@@ -381,52 +815,264 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun fmtResetEta(unixSec: Double?): String {
+        if (unixSec == null || unixSec <= 0.0) return ""
+        val diff = (unixSec - System.currentTimeMillis() / 1000.0).toLong()
+        if (diff <= 0L) return "resets now"
+        if (diff < 60L) return "resets ${diff}s"
+        if (diff < 3600L) return "resets ${diff / 60L}m"
+        if (diff < 86400L) {
+            val h = diff / 3600L
+            val m = (diff % 3600L) / 60L
+            return if (m > 0L) "resets ${h}h ${m}m" else "resets ${h}h"
+        }
+        val d = diff / 86400L
+        return "resets ${d}d"
+    }
+
+    private fun fmtCompactNum(n: Int?): String {
+        if (n == null) return ""
+        val v = n.toDouble()
+        return when {
+            v >= 1_000_000_000.0 -> String.format("%.1fB", v / 1_000_000_000.0)
+            v >= 1_000_000.0 -> String.format("%.1fM", v / 1_000_000.0)
+            v >= 1_000.0 -> String.format("%.1fk", v / 1_000.0)
+            else -> n.toString()
+        }
+    }
+
+    private fun fmtAgeSec(sec: Double): String {
+        val s = sec.coerceAtLeast(0.0).toLong()
+        return when {
+            s < 60L -> "${s}s"
+            s < 3600L -> "${s / 60L}m"
+            s < 86400L -> "${s / 3600L}h"
+            else -> "${s / 86400L}d"
+        }
+    }
+
     private fun renderAgents(snap: OverviewSnapshot) {
         if (snap.instances.isNotEmpty()) {
             for (inst in snap.instances) {
+                val ad = snap.activeDeliveries.firstOrNull {
+                    it.instanceId == inst.instanceId || (it.instanceId.isBlank() && it.agent == inst.agent)
+                }
+                val act = inst.activity ?: ad?.let {
+                    AgentActivity(
+                        project = it.project,
+                        threadId = it.threadId,
+                        messageId = it.messageId,
+                        sender = it.sender,
+                        workspaceAccess = it.workspaceAccess,
+                    )
+                }
+                val isBusy = inst.online && (inst.state == "busy" || act != null)
+                val queued = snap.queuedByAgent[inst.agent] ?: 0
+                val tel = inst.telemetry
                 val statusLabel = when {
                     !inst.online -> "OFFLINE"
+                    isBusy -> "BUSY"
                     inst.wakeMode == "email" -> "ON WAKE"
-                    else -> "ONLINE"
+                    else -> "IDLE"
                 }
                 val statusColor = when {
                     !inst.online -> R.color.app_dim
+                    isBusy -> R.color.app_accent
                     inst.wakeMode == "email" -> R.color.app_amber
                     else -> R.color.app_green
                 }
                 val assigned = snap.projects.filter { !it.archived && inst.agent in it.defaultTeam }
-                val card = Ui.card(this).apply {
+                val card = Ui.card(this, if (isBusy) R.color.app_accent else R.color.app_border).apply {
+                    if (!inst.online) alpha = 0.72f
+
+                    // 1. Header: agent name + subtitle on left, status pill on right
                     val topRow = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
+                        gravity = Gravity.TOP
+                        val titleCol = LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            add(Ui.text(context, inst.agent, 16f, bold = true, maxLines = 1))
+                            val sub = listOfNotNull(
+                                inst.location.ifBlank { null },
+                                inst.instanceId.ifBlank { null },
+                            ).joinToString(" · ")
+                            if (sub.isNotBlank()) {
+                                add(Ui.text(context, sub, 11.5f, R.color.app_dim, maxLines = 1), top = 1)
+                            }
+                        }
                         addView(
-                            Ui.text(context, inst.agent, 15f, bold = true, maxLines = 1),
+                            titleCol,
                             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
                         )
                         addView(Ui.pill(context, statusLabel, statusColor))
                     }
                     add(topRow)
-                    val hostMeta = listOfNotNull(
-                        inst.location.ifBlank { null },
-                        inst.wakeMode.ifBlank { null }?.let { "wake: $it" },
-                        inst.autonomy.ifBlank { null }?.let { "autonomy: $it" },
-                    ).joinToString(" · ")
-                    add(Ui.text(context, hostMeta.ifBlank { inst.instanceId }, 12f, R.color.app_dim, maxLines = 1), top = 4)
-                    if (assigned.isNotEmpty()) {
-                        val projStr = assigned.joinToString(", ") { p ->
-                            val req = p.workspaceAuth[inst.agent] ?: "chat_only"
-                            val eff = p.effectiveAuthFor(inst.agent)
-                            val m = when (eff) {
-                                "read_write" -> "✎ Write"
-                                "read_only" -> if (req == "read_write") "Read (capped)" else "Read"
-                                else -> "Chat"
-                            }
-                            "${p.title.ifBlank { p.slug }} ($m)"
+
+                    // 2. Wrapping capability/plan/model chips (matches Web Hub .catalog-tags)
+                    val tagFlow = Ui.flowLayout(context, hGapDp = 5, vGapDp = 5).apply {
+                        if (inst.wakeMode.isNotBlank()) addView(Ui.chip(context, "wake: ${inst.wakeMode}"))
+                        if (inst.autonomy.isNotBlank()) addView(Ui.chip(context, "autonomy: ${inst.autonomy}"))
+                        if (queued > 0) addView(Ui.chip(context, "$queued queued", R.color.app_amber, R.color.app_amber))
+                        if (tel != null && tel.plan.isNotBlank()) {
+                            addView(Ui.chip(context, "plan: ${tel.plan}", R.color.app_green, R.color.app_green))
                         }
-                        add(Ui.text(context, "Projects: $projStr", 12.5f, R.color.app_text, maxLines = 2), top = 5)
+                        if (tel != null && tel.defaultModel.isNotBlank()) {
+                            addView(Ui.chip(context, "model: ${tel.defaultModel}"))
+                        }
                     }
+                    if (tagFlow.childCount > 0) add(tagFlow, top = 8)
+
+                    // 3. Doing now callout box (matches Web Hub .agent-activity-box)
+                    if (isBusy && act != null) {
+                        val doingBits = listOfNotNull(
+                            "${act.project.ifBlank { "?" }}/${act.threadId.ifBlank { "?" }}" + (if (act.messageId > 0) " #${act.messageId}" else ""),
+                            act.sender.ifBlank { null }?.let { "from $it" },
+                            act.workspaceAccess.ifBlank { null },
+                            act.model.ifBlank { null },
+                            if (act.startedAt > 0.0) fmtAgeSec(System.currentTimeMillis() / 1000.0 - act.startedAt) else null,
+                        ).joinToString(" · ")
+                        val actBox = LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(Ui.dp(context, 10), Ui.dp(context, 7), Ui.dp(context, 10), Ui.dp(context, 7))
+                            background = GradientDrawable().apply {
+                                cornerRadius = Ui.dp(context, 8).toFloat()
+                                setColor(0x1E60A5FA)
+                                setStroke(Ui.dp(context, 1), 0x6660A5FA)
+                            }
+                            add(Ui.text(context, "Doing now: $doingBits", 12f, R.color.app_text, maxLines = 3))
+                        }
+                        add(actBox, top = 8)
+                    }
+
+                    // 4. Quotas box with real progress bars (matches Web Hub .agent-quotas)
+                    if (tel != null && tel.quotas.isNotEmpty()) {
+                        val qBox = LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(Ui.dp(context, 10), Ui.dp(context, 9), Ui.dp(context, 10), Ui.dp(context, 9))
+                            background = GradientDrawable().apply {
+                                cornerRadius = Ui.dp(context, 9).toFloat()
+                                setColor(context.getColor(R.color.app_card_alt))
+                                setStroke(Ui.dp(context, 1), context.getColor(R.color.app_border))
+                            }
+                            for ((idx, q) in tel.quotas.withIndex()) {
+                                val pct = q.usedPercent
+                                val toneColor = when {
+                                    pct == null -> R.color.app_dim
+                                    pct >= 90.0 -> R.color.app_red
+                                    pct >= 65.0 -> R.color.app_amber
+                                    else -> R.color.app_green
+                                }
+                                val rightBits = listOfNotNull(
+                                    pct?.let { "${it.toInt()}%" },
+                                    q.remaining.ifBlank { fmtResetEta(q.resetsAt) }.ifBlank { null },
+                                ).joinToString(" · ")
+                                val headRow = LinearLayout(context).apply {
+                                    orientation = LinearLayout.HORIZONTAL
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    addView(
+                                        Ui.text(context, q.label, 12f, R.color.app_text, maxLines = 1),
+                                        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = Ui.dp(context, 8) },
+                                    )
+                                    addView(Ui.text(context, rightBits, 11f, R.color.app_dim, maxLines = 1))
+                                }
+                                add(headRow, top = if (idx == 0) 0 else 8)
+                                if (pct != null) {
+                                    add(Ui.quotaBar(context, pct, toneColor), top = 4)
+                                }
+                            }
+                            val qMeta = listOfNotNull(
+                                if (tel.ordinaryUsageAllowed == false) "⚠ usage blocked" else null,
+                                tel.creditsBalance.takeIf { it.isNotBlank() && it != "0" }?.let { "credits: $it" },
+                                tel.quotaSource.ifBlank { null },
+                                if (tel.quotaUpdatedAt > 0.0) "${fmtAgeSec(System.currentTimeMillis() / 1000.0 - tel.quotaUpdatedAt)} ago" else null,
+                            ).joinToString(" · ")
+                            if (qMeta.isNotBlank()) {
+                                add(Ui.text(context, qMeta, 11f, R.color.app_dim, maxLines = 2), top = 7)
+                            }
+                        }
+                        add(qBox, top = 8)
+                    }
+
+                    // 5. Probe error warning
+                    if (tel != null && tel.probeError.isNotBlank()) {
+                        add(Ui.text(context, "⚠ ${tel.probeError}", 11.5f, R.color.app_amber, maxLines = 2), top = 6)
+                    }
+
+                    // 6. Usage summary (cumulative stats)
+                    tel?.usageSummary?.let { us ->
+                        val uBits = listOfNotNull(
+                            us.lifetimeTokens?.let { "${fmtCompactNum(it)} lifetime tok" }
+                                ?: us.totalTokens?.let { "${fmtCompactNum(it)} tok" },
+                            us.totalMessages?.let { "${fmtCompactNum(it)} msgs" },
+                            us.streakDays?.let { "${it}d streak" },
+                            us.lastComputedDate.ifBlank { null }?.let { "thru $it" },
+                        ).joinToString(" · ")
+                        if (uBits.isNotBlank()) {
+                            val noteSuffix = if (us.note.isNotBlank()) " (${us.note})" else ""
+                            add(Ui.text(context, "Usage: $uBits$noteSuffix", 11.5f, R.color.app_dim, maxLines = 2), top = 6)
+                        }
+                    }
+
+                    // 7. Last turn summary
+                    inst.lastTurn?.let { lt ->
+                        val lBits = listOfNotNull(
+                            lt.status.ifBlank { "ok" },
+                            if (lt.project.isNotBlank()) {
+                                "${lt.project}/${lt.threadId}" + (if (lt.messageId > 0) " #${lt.messageId}" else "")
+                            } else null,
+                            lt.model.ifBlank { null },
+                            lt.durationSec?.let { "${it}s" },
+                            lt.totalTokens?.let { "${fmtCompactNum(it)} tok" },
+                            lt.error.ifBlank { null },
+                        ).joinToString(" · ")
+                        add(Ui.text(context, "Last turn: $lBits", 11.5f, R.color.app_dim, maxLines = 2), top = 4)
+                    }
+
+                    // 8. Collapsible available models chip cloud (matches Web Hub <details>)
+                    if (tel != null && tel.models.isNotEmpty()) {
+                        val isExpanded = inst.instanceId in expandedModels
+                        val srcSuffix = if (tel.modelsSource.isNotBlank()) " · ${tel.modelsSource}" else ""
+                        val modelsWrap = Ui.flowLayout(context, hGapDp = 5, vGapDp = 5).apply {
+                            visibility = if (isExpanded) View.VISIBLE else View.GONE
+                            for (m in tel.models) {
+                                val isDef = m == tel.defaultModel && tel.defaultModel.isNotBlank()
+                                addView(
+                                    Ui.chip(
+                                        context,
+                                        m,
+                                        textColorRes = if (isDef) R.color.app_green else R.color.app_text,
+                                        borderColorRes = if (isDef) R.color.app_green else R.color.app_border,
+                                    )
+                                )
+                            }
+                        }
+                        lateinit var toggle: TextView
+                        toggle = Ui.text(
+                            context,
+                            "${if (isExpanded) "▾" else "▸"} Available models (${tel.models.size}$srcSuffix)",
+                            12f,
+                            R.color.app_dim,
+                            bold = true,
+                        ).apply {
+                            setPadding(0, Ui.dp(context, 4), 0, Ui.dp(context, 2))
+                            setOnClickListener {
+                                val nowOpen = inst.instanceId !in expandedModels
+                                if (nowOpen) expandedModels.add(inst.instanceId) else expandedModels.remove(inst.instanceId)
+                                toggle.text = "${if (nowOpen) "▾" else "▸"} Available models (${tel.models.size}$srcSuffix)"
+                                modelsWrap.visibility = if (nowOpen) View.VISIBLE else View.GONE
+                            }
+                        }
+                        add(toggle, top = 6)
+                        add(modelsWrap, top = 4)
+                    }
+
+                    // 9. Assigned projects + heartbeat age footer
+                    val projStr = if (assigned.isNotEmpty()) {
+                        "Assigned: " + assigned.joinToString(", ") { p -> p.title.ifBlank { p.slug } } + " · "
+                    } else ""
+                    add(Ui.text(context, "${projStr}HB ${fmtAgeSec(inst.ageSec.toDouble())} ago", 11.5f, R.color.app_dim, maxLines = 2), top = 6)
                 }
-                listBox.add(card, top = if (listBox.childCount == 0) 0 else 8)
+                listBox.add(card, top = if (listBox.childCount == 0) 0 else 10)
             }
         } else if (snap.connectedAgents.isNotEmpty()) {
             for (a in snap.connectedAgents) {

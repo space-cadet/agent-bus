@@ -36,6 +36,10 @@
             android:name=".ProjectActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".AppChatActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".SetupActivity" android:exported="false" />
 
         <service

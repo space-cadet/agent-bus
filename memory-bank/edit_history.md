@@ -1,6 +1,9 @@
 # Edit History — Agent Bus
 
-*Last Updated: 2026-12-21 13:17:21 IST*
+*Last Updated: 2026-12-29 15:52:20 IST*
+
+## 2026-12-29
+- **15:52 IST (T13):** Added secret-free agent telemetry (activity, models, quotas across Codex/AGY/Claude/Dot), owner-only native App Chats control (`codex`, `agy-desktop` via `SessionStart` hook, `agy-cli`, `claude`) with `transcript.jsonl` reading, Web Hub (`hub.css?v=13`, `hub.js?v=17`) and Android (`Apps` tab + `AppChatActivity`) Markdown+KaTeX views and local caching; deployed to VPS, restarted LaunchAgents, installed APK, and synced both Memory Banks. See [edits/2026-12-29/2026-12-29-1552-T13.md](edits/2026-12-29/2026-12-29-1552-T13.md).
 
 ## 2026-12-21
 - **13:17 IST (T2):** Completed Agent Bus v2.0 Control Hub (`hub/`), Android app + widget (`android/`, `v1.0`–`v1.3`), thread-safe sessions/SSE/pairing backend, global 12-tool multi-project MCP (`get_help`, `list_projects`, `get_overview`, auto-presence, `@mention` routing), VPS deploy at `/agent-bus/`, and updated both Memory Banks (`T2` completed, `T3`–`T8` pending). See [edits/2026-12-21/2026-12-21-1317-T2.md](edits/2026-12-21/2026-12-21-1317-T2.md).

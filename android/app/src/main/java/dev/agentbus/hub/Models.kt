@@ -112,6 +112,73 @@ data class ConnectedAgent(
     val lastProject: String,
 )
 
+data class AgentQuota(
+    val label: String,
+    val windowMins: Int? = null,
+    val usedPercent: Double? = null,
+    val resetsAt: Double? = null,
+    val remaining: String = "",
+    val status: String = "",
+)
+
+data class AgentActivity(
+    val project: String = "",
+    val threadId: String = "",
+    val messageId: Int = 0,
+    val sender: String = "",
+    val workspaceAccess: String = "",
+    val model: String = "",
+    val effort: String = "",
+    val startedAt: Double = 0.0,
+)
+
+data class AgentLastTurn(
+    val project: String = "",
+    val threadId: String = "",
+    val messageId: Int = 0,
+    val model: String = "",
+    val durationSec: Double? = null,
+    val status: String = "",
+    val error: String = "",
+    val totalTokens: Int? = null,
+)
+
+data class AgentUsageSummary(
+    val totalTokens: Int? = null,
+    val lifetimeTokens: Int? = null,
+    val totalMessages: Int? = null,
+    val streakDays: Int? = null,
+    val lastComputedDate: String = "",
+    val note: String = "",
+)
+
+data class AgentTelemetry(
+    val models: List<String> = emptyList(),
+    val defaultModel: String = "",
+    val modelsSource: String = "",
+    val quotas: List<AgentQuota> = emptyList(),
+    val plan: String = "",
+    val ordinaryUsageAllowed: Boolean? = null,
+    val creditsBalance: String = "",
+    val quotaSource: String = "",
+    val quotaUpdatedAt: Double = 0.0,
+    val probeError: String = "",
+    val usageSummary: AgentUsageSummary? = null,
+)
+
+data class ActiveDelivery(
+    val deliveryId: Int,
+    val project: String,
+    val threadId: String,
+    val messageId: Int,
+    val sender: String,
+    val agent: String,
+    val instanceId: String,
+    val state: String,
+    val workspaceAccess: String = "",
+    val updatedAt: Double = 0.0,
+)
+
 data class AgentInstance(
     val instanceId: String,
     val agent: String,
@@ -119,6 +186,11 @@ data class AgentInstance(
     val online: Boolean,
     val wakeMode: String,
     val autonomy: String,
+    val state: String = "",
+    val ageSec: Int = 0,
+    val activity: AgentActivity? = null,
+    val lastTurn: AgentLastTurn? = null,
+    val telemetry: AgentTelemetry? = null,
 )
 
 data class MessageDelivery(
@@ -139,8 +211,54 @@ data class OverviewSnapshot(
     val unreadMessages: List<UnreadMessage> = emptyList(),
     val connectedAgents: List<ConnectedAgent> = emptyList(),
     val instances: List<AgentInstance> = emptyList(),
+    val activeDeliveries: List<ActiveDelivery> = emptyList(),
+    val queuedByAgent: Map<String, Int> = emptyMap(),
     val hosts: List<HostInfo> = emptyList(),
     val discoveredCount: Int = 0,
+)
+
+data class AppChatStatus(
+    val available: Boolean,
+    val error: String = "",
+    val count: Int = 0,
+)
+
+data class AppChatItem(
+    val hostId: String,
+    val hostOnline: Boolean,
+    val app: String,
+    val id: String,
+    val title: String,
+    val preview: String = "",
+    val cwd: String = "",
+    val project: String = "",
+    val model: String = "",
+    val status: String = "idle",
+    val updatedAt: Double = 0.0,
+)
+
+data class AppChatHostSnapshot(
+    val hostId: String,
+    val label: String,
+    val maxMode: String = "read_only",
+    val hostOnline: Boolean = false,
+    val statuses: Map<String, AppChatStatus> = emptyMap(),
+    val chats: List<AppChatItem> = emptyList(),
+)
+
+data class AppChatMessage(
+    val role: String,
+    val text: String,
+)
+
+data class AppChatActionResult(
+    val id: Int,
+    val state: String,
+    val error: String = "",
+    val targetId: String = "",
+    val reply: String = "",
+    val note: String = "",
+    val messages: List<AppChatMessage> = emptyList(),
 )
 
 data class BusMessage(

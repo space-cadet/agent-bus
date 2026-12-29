@@ -71,6 +71,209 @@ def digest(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+def _clean_short(value, limit=120):
+    if value is None:
+        return ""
+    text = " ".join(str(value).split())
+    return text[:limit]
+
+
+def _opt_float(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if num != num or num in (float("inf"), float("-inf")):
+        return None
+    return num
+
+
+def _opt_int(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sanitize_usage(raw):
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in (
+        "input_tokens",
+        "output_tokens",
+        "thinking_tokens",
+        "cache_read_tokens",
+        "cache_creation_tokens",
+        "total_tokens",
+    ):
+        v = _opt_int(raw.get(k))
+        if v is not None and v >= 0:
+            out[k] = v
+    cost = _opt_float(raw.get("cost_usd"))
+    if cost is not None and cost >= 0:
+        out["cost_usd"] = round(cost, 6)
+    return out or None
+
+
+def _sanitize_activity(raw):
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in ("project", "thread_id", "sender", "workspace_access", "model", "effort", "phase"):
+        v = _clean_short(raw.get(k), 120)
+        if v:
+            out[k] = v
+    mid = _opt_int(raw.get("message_id"))
+    if mid is not None and mid > 0:
+        out["message_id"] = mid
+    started = _opt_float(raw.get("started_at"))
+    if started is not None and started > 0:
+        out["started_at"] = started
+    return out or None
+
+
+def _sanitize_last_turn(raw):
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in ("project", "thread_id", "model", "effort", "status"):
+        v = _clean_short(raw.get(k), 120)
+        if v:
+            out[k] = v
+    err = _clean_short(raw.get("error"), 180)
+    if err:
+        out["error"] = err
+    mid = _opt_int(raw.get("message_id"))
+    if mid is not None and mid > 0:
+        out["message_id"] = mid
+    dur = _opt_float(raw.get("duration_sec"))
+    if dur is not None and dur >= 0:
+        out["duration_sec"] = round(dur, 2)
+    finished = _opt_float(raw.get("finished_at"))
+    if finished is not None and finished > 0:
+        out["finished_at"] = finished
+    usage = _sanitize_usage(raw.get("usage"))
+    if usage:
+        out["usage"] = usage
+    return out or None
+
+
+def _sanitize_quota_item(raw):
+    if not isinstance(raw, dict):
+        return None
+    label = _clean_short(raw.get("label"), 60)
+    if not label:
+        return None
+    item = {"label": label}
+    pct = _opt_float(raw.get("used_percent"))
+    if pct is not None:
+        item["used_percent"] = round(max(0.0, min(100.0, pct)), 1)
+    win = _opt_int(raw.get("window_mins"))
+    if win is not None and win > 0:
+        item["window_mins"] = win
+    resets = _opt_float(raw.get("resets_at"))
+    if resets is not None and resets > 0:
+        item["resets_at"] = resets
+    rem = _clean_short(raw.get("remaining"), 60)
+    if rem:
+        item["remaining"] = rem
+    status = _clean_short(raw.get("status"), 40)
+    if status:
+        item["status"] = status
+    return item
+
+
+def _sanitize_usage_summary(raw):
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in (
+        "total_tokens",
+        "lifetime_tokens",
+        "peak_daily_tokens",
+        "streak_days",
+        "total_sessions",
+        "total_messages",
+    ):
+        v = _opt_int(raw.get(k))
+        if v is not None and v >= 0:
+            out[k] = v
+    for k in ("last_computed_date", "note", "source"):
+        v = _clean_short(raw.get(k), 120)
+        if v:
+            out[k] = v
+    updated = _opt_float(raw.get("updated_at"))
+    if updated is not None and updated > 0:
+        out["updated_at"] = updated
+    return out or None
+
+
+def _sanitize_telemetry(raw, existing=None):
+    if not isinstance(raw, dict):
+        return existing if isinstance(existing, dict) else None
+    out = dict(existing) if isinstance(existing, dict) else {}
+    if "models" in raw and isinstance(raw["models"], list):
+        models = []
+        seen = set()
+        for m in raw["models"][:60]:
+            s = _clean_short(m, 100)
+            if s and s not in seen:
+                seen.add(s)
+                models.append(s)
+            if len(models) >= 40:
+                break
+        out["models"] = models
+    if "default_model" in raw:
+        out["default_model"] = _clean_short(raw.get("default_model"), 100)
+    if "models_source" in raw:
+        out["models_source"] = _clean_short(raw.get("models_source"), 60)
+    if "models_updated_at" in raw:
+        v = _opt_float(raw.get("models_updated_at"))
+        if v is not None and v > 0:
+            out["models_updated_at"] = v
+    if "quotas" in raw and isinstance(raw["quotas"], list):
+        quotas = []
+        for q in raw["quotas"][:12]:
+            clean = _sanitize_quota_item(q)
+            if clean:
+                quotas.append(clean)
+            if len(quotas) >= 10:
+                break
+        out["quotas"] = quotas
+    if "plan" in raw:
+        out["plan"] = _clean_short(raw.get("plan"), 40)
+    if "ordinary_usage_allowed" in raw:
+        v = raw.get("ordinary_usage_allowed")
+        out["ordinary_usage_allowed"] = v if isinstance(v, bool) else None
+    if "credits_balance" in raw:
+        out["credits_balance"] = _clean_short(raw.get("credits_balance"), 40)
+    if "quota_source" in raw:
+        out["quota_source"] = _clean_short(raw.get("quota_source"), 60)
+    if "quota_updated_at" in raw:
+        v = _opt_float(raw.get("quota_updated_at"))
+        if v is not None and v > 0:
+            out["quota_updated_at"] = v
+    if "usage_summary" in raw:
+        us = _sanitize_usage_summary(raw.get("usage_summary"))
+        if us:
+            out["usage_summary"] = us
+        else:
+            out.pop("usage_summary", None)
+    if "probe_error" in raw:
+        err = _clean_short(raw.get("probe_error"), 180)
+        if err:
+            out["probe_error"] = err
+        else:
+            out.pop("probe_error", None)
+    out["updated_at"] = _opt_float(raw.get("updated_at")) or time.time()
+    return out or None
+
+
 class Router:
     def __init__(self, base, projects, mentions):
         self.base, self.mentions = base, mentions
@@ -112,6 +315,15 @@ class Router:
                 archived INTEGER, team TEXT, auth TEXT,
                 created REAL, updated REAL, removed INTEGER NOT NULL DEFAULT 0,
                 auth_epoch INTEGER NOT NULL DEFAULT 1);
+            CREATE TABLE IF NOT EXISTS host_app_chats(
+                host TEXT PRIMARY KEY, data TEXT, updated REAL);
+            CREATE TABLE IF NOT EXISTS host_commands(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                host TEXT, app TEXT, action TEXT, payload TEXT,
+                state TEXT, result TEXT, error TEXT,
+                created REAL, updated REAL, expires REAL);
+            CREATE INDEX IF NOT EXISTS idx_host_commands_poll
+                ON host_commands(host, state, id);
             """)
             proj_cols = {r[1] for r in c.execute("PRAGMA table_info(projects)")}
             if "removed" not in proj_cols:
@@ -893,6 +1105,18 @@ class Router:
                     str(k)[:120]: str(v)[:120]
                     for k, v in list(data["sessions"].items())[:50]
                 }
+            if "activity" in data:
+                info["activity"] = _sanitize_activity(data["activity"])
+            elif info["state"] == "idle":
+                info["activity"] = None
+            if "last_turn" in data:
+                lt = _sanitize_last_turn(data["last_turn"])
+                if lt:
+                    info["last_turn"] = lt
+            if "telemetry" in data and isinstance(data["telemetry"], dict):
+                info["telemetry"] = _sanitize_telemetry(
+                    data["telemetry"], existing=info.get("telemetry")
+                )
             for k in ("active_project", "active_conv_id"):
                 if k in data:
                     info[k] = name(data[k]) if data[k] else ""
@@ -976,6 +1200,264 @@ class Router:
     def instances(self):
         with self.db(write=False) as c:
             return list(self.roster(c))
+
+    def active_deliveries(self, limit=50):
+        now = time.time()
+        with self.db(write=False) as c:
+            rows = c.execute(
+                """SELECT id, project, room, mid, sender, agent, kind, owner,
+                          state, workspace_access, updated, expires
+                   FROM deliveries
+                   WHERE state IN ('sent','delivered','processing')
+                     AND revoked=0 AND expires>?
+                   ORDER BY updated DESC, id DESC
+                   LIMIT ?""",
+                (now, max(1, min(100, int(limit)))),
+            ).fetchall()
+            return [
+                {
+                    "delivery_id": r["id"],
+                    "project": r["project"],
+                    "thread_id": r["room"],
+                    "message_id": r["mid"],
+                    "sender": r["sender"],
+                    "agent": r["agent"],
+                    "kind": r["kind"],
+                    "instance_id": r["owner"] or "",
+                    "state": r["state"],
+                    "workspace_access": r["workspace_access"] or "",
+                    "updated_at": r["updated"],
+                    "expires_at": r["expires"],
+                }
+                for r in rows
+            ]
+
+    def queued_counts_by_agent(self):
+        with self.db(write=False) as c:
+            rows = c.execute(
+                """SELECT agent, count(*) AS cnt
+                   FROM deliveries
+                   WHERE state='queued_offline' AND revoked=0
+                   GROUP BY agent"""
+            ).fetchall()
+            return {r["agent"]: int(r["cnt"]) for r in rows}
+
+    # -------------------- Host app-chats & command queue --------------------
+    APP_CHAT_APPS = ("codex", "agy-cli", "agy-desktop", "claude")
+    APP_CHAT_ACTIONS = ("refresh", "read", "start", "send", "stop", "archive", "rename")
+
+    @staticmethod
+    def _sanitize_app_chat_item(raw):
+        if not isinstance(raw, dict):
+            return None
+        app = _clean_short(raw.get("app"), 24)
+        cid = _clean_short(raw.get("id"), 120)
+        if not app or not cid:
+            return None
+        item = {
+            "app": app,
+            "id": cid,
+            "title": _clean_short(raw.get("title") or cid, 140),
+            "preview": _clean_short(raw.get("preview"), 260),
+            "cwd": _clean_short(raw.get("cwd"), 220),
+            "project": _clean_short(raw.get("project"), 80),
+            "model": _clean_short(raw.get("model"), 100),
+            "status": _clean_short(raw.get("status") or "idle", 40),
+        }
+        updated = _opt_float(raw.get("updated_at"))
+        if updated is not None and updated > 0:
+            item["updated_at"] = updated
+        if isinstance(raw.get("archived"), bool):
+            item["archived"] = raw["archived"]
+        return item
+
+    def sync_host_app_chats(self, host_id, data):
+        name(host_id)
+        require(isinstance(data, dict), "Invalid app-chats payload")
+        now = time.time()
+        apps_status = {}
+        raw_status = data.get("status")
+        if isinstance(raw_status, dict):
+            for app_key, st in raw_status.items():
+                ak = _clean_short(app_key, 24)
+                if ak not in self.APP_CHAT_APPS or not isinstance(st, dict):
+                    continue
+                apps_status[ak] = {
+                    "available": st.get("available") is True,
+                    "error": _clean_short(st.get("error"), 180),
+                    "count": max(0, _opt_int(st.get("count")) or 0),
+                    "updated_at": _opt_float(st.get("updated_at")) or now,
+                }
+        chats = []
+        raw_chats = data.get("chats")
+        if isinstance(raw_chats, list):
+            for item in raw_chats[:200]:
+                clean = self._sanitize_app_chat_item(item)
+                if clean and clean["app"] in self.APP_CHAT_APPS:
+                    chats.append(clean)
+                if len(chats) >= 160:
+                    break
+        payload = {"status": apps_status, "chats": chats, "updated_at": now}
+        with self.db() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO host_app_chats(host, data, updated) VALUES(?,?,?)",
+                (host_id, json.dumps(payload), now),
+            )
+        return {"ok": True, "count": len(chats), "updated_at": now}
+
+    def get_host_app_chats(self, host_id=None):
+        now = time.time()
+        with self.db(write=False) as c:
+            if host_id:
+                name(host_id)
+                rows = c.execute(
+                    """SELECT h.id, h.label, h.max_mode, h.seen, a.data, a.updated
+                       FROM hosts h
+                       LEFT JOIN host_app_chats a ON a.host=h.id
+                       WHERE h.id=?""",
+                    (host_id,),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    """SELECT h.id, h.label, h.max_mode, h.seen, a.data, a.updated
+                       FROM hosts h
+                       LEFT JOIN host_app_chats a ON a.host=h.id
+                       ORDER BY h.id"""
+                ).fetchall()
+            out = []
+            for r in rows:
+                data = json.loads(r["data"]) if r["data"] else {"status": {}, "chats": [], "updated_at": 0}
+                updated = float(r["updated"] or 0.0)
+                out.append(
+                    {
+                        "host_id": r["id"],
+                        "label": r["label"] or r["id"],
+                        "max_mode": r["max_mode"] or "read_only",
+                        "host_online": self._host_online(r["seen"], now),
+                        "updated_at": updated,
+                        "age_sec": int(max(0.0, now - updated)) if updated > 0 else None,
+                        "status": data.get("status") or {},
+                        "chats": data.get("chats") or [],
+                    }
+                )
+            return out
+
+    def enqueue_host_command(self, host_id, app, action, payload=None, ttl=90):
+        name(host_id)
+        require(app in self.APP_CHAT_APPS, f"Unsupported app: {app}")
+        require(action in self.APP_CHAT_ACTIONS, f"Unsupported action: {action}")
+        body = dict(payload) if isinstance(payload, dict) else {}
+        now = time.time()
+        expires = now + max(15, min(300, int(ttl)))
+        with self.db() as c:
+            hrow = c.execute("SELECT max_mode, seen FROM hosts WHERE id=?", (host_id,)).fetchone()
+            require(hrow is not None, f"Unknown host: {host_id}")
+            ceiling = hrow["max_mode"] if hrow["max_mode"] in WORKSPACE_RANK else "read_only"
+            clean_payload = {}
+            for k in ("id", "project", "model", "title"):
+                if k in body and body[k] is not None:
+                    v = _clean_short(body[k], 160)
+                    if v:
+                        clean_payload[k] = v
+            if "prompt" in body and body["prompt"] is not None:
+                clean_payload["prompt"] = str(body["prompt"])[:16000]
+            if "mode" in body and body["mode"] is not None:
+                req_mode = _clean_short(body["mode"], 24)
+                require(req_mode in ("read_only", "read_write"), "Invalid mode")
+                clean_payload["mode"] = _min_workspace_mode(req_mode, ceiling)
+            elif action in ("start", "send"):
+                clean_payload["mode"] = _min_workspace_mode("read_only", ceiling)
+            cur = c.execute(
+                """INSERT INTO host_commands(host, app, action, payload, state, result, error, created, updated, expires)
+                   VALUES(?,?,?,?,'queued',NULL,'',?,?,?)""",
+                (host_id, app, action, json.dumps(clean_payload), now, now, expires),
+            )
+            cmd_id = int(cur.lastrowid)
+        return {
+            "id": cmd_id,
+            "host_id": host_id,
+            "app": app,
+            "action": action,
+            "state": "queued",
+            "expires_at": expires,
+        }
+
+    def claim_host_command(self, host_id):
+        name(host_id)
+        now = time.time()
+        with self.db() as c:
+            c.execute(
+                """UPDATE host_commands SET state='failed', error='Command expired', updated=?
+                   WHERE host=? AND state='queued' AND expires<=?""",
+                (now, host_id, now),
+            )
+            row = c.execute(
+                """SELECT * FROM host_commands
+                   WHERE host=? AND state='queued' AND expires>?
+                   ORDER BY id LIMIT 1""",
+                (host_id, now),
+            ).fetchone()
+            if not row:
+                return None
+            c.execute(
+                "UPDATE host_commands SET state='running', updated=? WHERE id=?",
+                (now, row["id"]),
+            )
+            return {
+                "id": int(row["id"]),
+                "host_id": row["host"],
+                "app": row["app"],
+                "action": row["action"],
+                "payload": json.loads(row["payload"] or "{}"),
+                "expires_at": float(row["expires"]),
+            }
+
+    def complete_host_command(self, host_id, cmd_id, ok, result=None, error=""):
+        name(host_id)
+        now = time.time()
+        state = "done" if ok else "failed"
+        res_json = None
+        if result is not None:
+            encoded = json.dumps(result, ensure_ascii=False)
+            if len(encoded) > 120_000:
+                encoded = json.dumps({"truncated": True, "summary": encoded[:1000]})
+            res_json = encoded
+        with self.db() as c:
+            row = c.execute(
+                "SELECT id FROM host_commands WHERE id=? AND host=?",
+                (int(cmd_id), host_id),
+            ).fetchone()
+            require(row is not None, "Unknown command")
+            c.execute(
+                """UPDATE host_commands
+                   SET state=?, result=?, error=?, updated=?
+                   WHERE id=? AND host=?""",
+                (state, res_json, _clean_short(error, 300), now, int(cmd_id), host_id),
+            )
+        return {"ok": True, "id": int(cmd_id), "state": state}
+
+    def get_host_command(self, cmd_id):
+        with self.db(write=False) as c:
+            row = c.execute("SELECT * FROM host_commands WHERE id=?", (int(cmd_id),)).fetchone()
+            if not row:
+                return None
+            now = time.time()
+            state = row["state"]
+            error = row["error"] or ""
+            if state == "queued" and float(row["expires"]) <= now:
+                state = "failed"
+                error = error or "Command expired"
+            return {
+                "id": int(row["id"]),
+                "host_id": row["host"],
+                "app": row["app"],
+                "action": row["action"],
+                "state": state,
+                "result": json.loads(row["result"]) if row["result"] else None,
+                "error": error,
+                "created_at": float(row["created"]),
+                "updated_at": float(row["updated"]),
+            }
 
     @staticmethod
     def policy(c, project, room):
