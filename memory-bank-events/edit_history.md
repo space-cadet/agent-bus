@@ -2,6 +2,43 @@
 
 # Edit History
 
+- **2026-12-30 10:12:10 GMT+5:30** (morning) [T14]: Completed T14 Phase 1 under full agent-hub naming: added pyproject.toml and isolated .venv via uv; implemented ULIDs, ServerConfig/server.json (0600), unified 11-table hub.sqlite WAL/FTS5 schema (0001_initial.sql) and HubStore (VACUUM INTO backups, Markdown export), domain services (auth w/ SHA-256 & dual agenthub_session/agentbus_session cookies, canonical directory w/ 403-before-400 room-scoped hints, decoupled projects/hosts w/ instant downgrade revocation, global chats w/ least-privilege FTS5 & context reset, auth-first router, resilient job lifecycle & sweeper, sanitized worker telemetry & owner-only App Chats), FastAPI /api/v2/ + SSE API, idempotent lossless migrate_v2.py, Phase 1 agent-hub CLI (init, serve, migrate, backup, export-md), and 13 passing tests in tests_v3/ (72/72 v2 tests still green).
+  - Modified: `.gitignore`
+  - Modified: `memory-bank/activeContext.md`
+  - Modified: `memory-bank/implementation-details/v3-architecture-spec.md`
+  - Modified: `memory-bank/projectbrief.md`
+  - Modified: `memory-bank/systemPatterns.md`
+  - Modified: `memory-bank/tasks/T14.md`
+  - Modified: `memory-bank/techContext.md`
+  - Created: `agent_hub/__init__.py`
+  - Created: `agent_hub/clients/__init__.py`
+  - Created: `agent_hub/clients/cli.py`
+  - Created: `agent_hub/server/__init__.py`
+  - Created: `agent_hub/server/api.py`
+  - Created: `agent_hub/server/auth.py`
+  - Created: `agent_hub/server/chats.py`
+  - Created: `agent_hub/server/config.py`
+  - Created: `agent_hub/server/directory.py`
+  - Created: `agent_hub/server/errors.py`
+  - Created: `agent_hub/server/events.py`
+  - Created: `agent_hub/server/jobs.py`
+  - Created: `agent_hub/server/migrate_v2.py`
+  - Created: `agent_hub/server/migrations/0001_initial.sql`
+  - Created: `agent_hub/server/models.py`
+  - Created: `agent_hub/server/projects.py`
+  - Created: `agent_hub/server/router.py`
+  - Created: `agent_hub/server/store.py`
+  - Created: `agent_hub/server/workers.py`
+  - Created: `agent_hub/ulid.py`
+  - Created: `pyproject.toml`
+  - Created: `tests_v3/__init__.py`
+  - Created: `tests_v3/conftest.py`
+  - Created: `tests_v3/test_addressing_and_visibility.py`
+  - Created: `tests_v3/test_auth_and_directory.py`
+  - Created: `tests_v3/test_jobs_workers_and_events.py`
+  - Created: `tests_v3/test_migrate_v2.py`
+  - Created: `tests_v3/test_projects_workspaces_and_chats.py`
+  - Created: `tests_v3/test_store_and_ulid.py`
 - **2026-12-30 03:21:56 GMT+5:30** (night) [T14]: Audited live Hub failure in periapsis/shuttle-dock-087 (duplicate neon AGENT_BUS_BRIDGE_CONFIG lock crash-loop, silent 180s read_write timeout, unvalidated to='gemini' accepted with 200 OK), completed /grill-me locking all 9 v3 architecture decisions, created v3-architecture-spec.md, updated activeContext.md, remote-workspace-roadmap.md, and chat-identity-and-lifecycle.md, and paused T11 with T11d folded into T14 cutover verification.
   - Modified: `memory-bank/activeContext.md`
   - Modified: `memory-bank/implementation-details/chat-identity-and-lifecycle.md`

@@ -1,6 +1,6 @@
 # System Patterns — Agent Bus
 
-*Updated: 2026-12-25 20:38:00 IST*
+*Updated: 2026-12-30 10:15:00 IST*
 
 ## Architecture Overview
 1. **Messaging and API (`agent_bus_mcp.py`, `v2.0.0`):**
@@ -36,6 +36,12 @@
 7. **Email-wake cloud bridge (`agent_bus_dotmail.py`, `agent_bus_dotmail_client.py`):**
    - VPS user systemd notifier (`mode: "room_aware"`, backward-compatible with `single_room`) monitors owner-approved rooms across eligible projects in `routing.sqlite` via `Router._effective_members()`, protects `owner_only_rooms` (`agent-bus/emmy-dotmail-test`), and sends a single content-free SMTP wake hint under one persisted global 31-minute cooldown (`MIN_INTERVAL = 31 * 60`) while keeping `dot@cloud:email-v1` heartbeated as `idle`.
    - The cloud client authenticates with separate scoped agent/instance tokens, claims leased deliveries via `?once=1` SSE (skipping ineligible deliveries within the same wake), enforces cloud `chat_only` scope, tags `from_owner` / `owner_authorized_action`, clears `pending.json` on `403` room removal, and posts correlated replies. See [Dotmail email wake](implementation-details/dotmail-email-wake.md).
+8. **Agent Hub v3 Control Plane (`agent_hub/server/`, `T14` Phase 1):**
+   - Modular FastAPI `/api/v2/` backend over unified `hub.sqlite` (`HubStore`: SQLite WAL, `PRAGMA foreign_keys = ON`, forward-only numbered SQL migrations in `migrations/`, `messages_fts` triggers, `VACUUM INTO` hot backups, on-demand Markdown export).
+   - `EventHub` bridges synchronous SQLite transactions to async SSE streams (`Last-Event-ID` replay with per-principal least-privilege filtering); `AuthService` retains plain `SHA-256` token hashes and accepts both `agenthub_session`/`X-Agent-Hub` and legacy `agentbus_session`/`X-Agent-Bus-Hub` during cutover.
+   - `DirectoryService` + `RouterService` enforce `401` auth and `403` zero-metadata room membership **before** `400` recipient validation (strict canonical IDs, room-scoped hints only).
+   - `ProjectService`, `ChatService`, `JobService`, `WorkerService`, and `HostAppChatService` provide decoupled default teams vs. `workspace_access`, instant host-ceiling/team downgrade revocation, standalone/movable chats with `session_epoch` bumps, least-privilege agent reads + `FTS5` search, single-writer `read_write` serialization, 90s renewable leases, error-class recovery (never blind-retrying mid-run timeouts), thread `system_event` notices, and `validate_worker_id` allowing `@` (e.g. `neon@mac:room1`).
+   - `migrate_v2.py` performs read-only, dry-runnable, idempotent v2 → v3 imports using deterministic timestamp+seed ULIDs, `legacy_source_key` deduplication, exact `SHA-256` credential hashes, and `session_secret` preservation. See [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
 
 ## Key Conventions
 - **Separate from `process-monitor`:** Reuses hub/pairing/widget architecture without coupling Python messaging/control plane to Node/TS hardware telemetry.

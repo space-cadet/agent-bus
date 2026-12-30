@@ -1,6 +1,6 @@
 # Tech Context — Agent Bus
 
-*Updated: 2026-12-25 20:38:00 IST*
+*Updated: 2026-12-30 10:15:00 IST*
 
 > **Additions (2026-12-22 / 2026-12-25):** **KaTeX `0.16.22`** CDN used in both `hub/` and Android `ChatHtml.kt` `WebView` (loaded asynchronously in Android so slow/offline CDN cannot block rendering, `trust: false`). Mac host LaunchAgents: `dev.agentbus.host.agent-bus.plist` (`agent_bus_host.py`, `host_id: "deepak-mac"`, ceiling `read_write`, shared `~/.agent-bus/workspaces.json`), Antigravity `/Users/deepak/.local/bin/agy` (`dev.agentbus.neon.agent-bus.plist`), ChatGPT-bundled Codex CLI `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` (`dev.agentbus.codex.agent-bus.plist`), and standalone Claude Code CLI `/Users/deepak/.local/bin/claude` (`dev.agentbus.claude.agent-bus.plist`, switched from Desktop's internal `claude-code-fixed/a/` slot on 2026-12-25); all three Mac adapters use `timeout: 210` under `LEASE = 240`. See [host workspaces](implementation-details/host-workspace-and-teams.md) and [Claude worker](implementation-details/claude-persistent-bridge.md).
 
@@ -64,3 +64,10 @@ Desktop uses `~/.gemini/antigravity/conversations/`.
 - **`mcp_config.json` quirk:** `agy 1.6.3` attempts to connect `interactive-feedback-mcp` even when `"disabled": true` in shared `~/.gemini/config/mcp_config.json`, stalling turns for 30–45s until timeout. Backing up (`mcp_config.json.bak-20261223-agy`) and removing that already-disabled entry resolved the hang (~17–21s per turn).
 - **Headless workspace MCP permission fix (2026-12-25):** In `read_only` workspace mode (`--no-server --sandbox --mode plan --add-dir <repo>`), headless `agy` only locally auto-allowlists built-in `read_file` (MCP `agy-fast_fast/*` and `run_command` require interactive approval and fail headless turns). `agent_bus_bridge.py` now injects a compact, bounded read-only workspace file index (skipping `.git`, `.cache`, secrets, and raw `events/`) plus an explicit `read_file`-only sandbox rule for `agy`, detects denied tool steps and empty replies in `extract_agy_json()`, and reports sanitized adapter errors (`sanitize_adapter_error()`) without leaking host paths.
 - **Supervision:** `neon@mac:room1` now runs under LaunchAgent `~/Library/LaunchAgents/dev.agentbus.neon.agent-bus.plist` (`PATH` includes `~/.local/bin`), matching `dev.agentbus.claude.agent-bus.plist` and `dev.agentbus.codex.agent-bus.plist`.
+
+## Agent Hub v3 (`agent_hub/`, `T14` Phase 1)
+
+- **Packaging & env:** `pyproject.toml` (`agent-hub 3.0.0a1`, `requires-python >= 3.12`) installed editable into `.venv/` via `uv` (`fastapi`, `uvicorn[standard]`, `pydantic`, `pytest`, `httpx`). Existing v2 files and `miniconda3`-based `tests/` remain isolated and untouched.
+- **Environment variables:** `AGENT_HUB_BASE_DIR` (default `~/.agent-hub`), `AGENT_HUB_DB_PATH` (default `<base_dir>/hub.sqlite`), `AGENT_HUB_PUBLIC_URL`, `AGENT_HUB_QUEUE_TTL_SEC` (`86400`), `AGENT_HUB_LEASE_TTL_SEC` (`90`), `AGENT_HUB_CHAT_READ_TIMEOUT_SEC` (`600`), `AGENT_HUB_READ_WRITE_TIMEOUT_SEC` (`1800`), `AGENT_HUB_WORKER_ONLINE_TTL_SEC` (`90`), `AGENT_HUB_HOST_ONLINE_TTL_SEC` (`180`).
+- **CLI (`.venv/bin/agent-hub`):** `init`, `serve`, `migrate --from <v2> --to <v3> [--dry-run]`, `backup --out <path>`, `export-md --chat <chat_id> [--out <path>]`.
+- **Testing:** `.venv/bin/pytest -v` (runs `tests_v3/`, 13 tests passing; v2 suite remains `/Users/deepak/miniconda3/bin/python3 -m unittest discover -s tests -v`, 72 tests passing).

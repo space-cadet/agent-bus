@@ -77,20 +77,26 @@ store in `memory-bank-events/`. Load its generated
   address/CSRF rotations after Desktop restarts. See
   [agent-telemetry-and-app-chats.md](implementation-details/agent-telemetry-and-app-chats.md).
 - **v3 backend & worker rewrite direction (`T14`, 2026-12-30):** Targeted
-  rewrite of the Python control plane and worker core (`agent_bus/`): FastAPI +
-  Uvicorn + Pydantic v2 + unified `hub.sqlite` (WAL, `FTS5`, ULID IDs + per-chat
-  `seq`, lossless SHA-256 migrator); strict canonical IDs on the wire with
-  auth/membership check (`403`) before room-scoped `400` recipient hints and
-  least-privilege agent read visibility; generous resilient job leases (24h queue
-  TTL, 90s renewable lease, 10m/30m caps, error-class recovery, thread
-  `system_event` on deferral/failure); separate `launchd` LaunchAgents with
+  rewrite of the Python control plane and worker core using full `agent-hub`
+  naming inside `/Users/deepak/code/agent-bus` (`agent_hub/` package,
+  `agent-hub` CLI, `AGENT_HUB_*` env vars, `~/.agent-hub/` data dir with
+  `~/.agent-bus/` kept as rollback backup, `/agent-hub/` + `/agent-hub-api/`
+  public URLs, cookie `agenthub_session` / `X-Agent-Hub` accepting legacy
+  `agentbus_session` / `X-Agent-Bus-Hub` during cutover, Android
+  `dev.agenthub.hub` + `agenthub://pair`): FastAPI + Uvicorn + Pydantic v2 +
+  unified `hub.sqlite` (WAL, `FTS5`, ULID IDs + per-chat `seq`, lossless SHA-256
+  migrator); strict canonical IDs on the wire with auth/membership check (`403`)
+  before room-scoped `400` recipient hints and least-privilege agent read
+  visibility; generous resilient job leases (24h queue TTL, 90s renewable lease,
+  10m/30m caps, error-class recovery, thread `system_event` on
+  deferral/failure); separate `launchd` LaunchAgents (`dev.agenthub.*`) with
   pluggable drivers and strictly stateless stdlib MCP (removing
   `AGENT_BUS_BRIDGE_CONFIG`); 3 permission tiers in v3.0; and `/api/v2/` + thin
-  `compat_v1.py` shim for zero-downtime Android/Web Hub cutover (folding `T11d`
-  E2E verification into `T14`). Note: live v2 currently still has
-  `AGENT_BUS_BRIDGE_CONFIG` in `~/.gemini/antigravity/mcp_config.json`, causing
-  `dev.agentbus.neon.agent-bus` to crash-loop on `fcntl.flock` (pre-step fix).
-  See [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
+  `compat_v1.py` shim on `/agent-bus/` for zero-downtime Android/Web Hub cutover
+  (folding `T11d` E2E verification into `T14`). Note: live v2 currently still
+  has `AGENT_BUS_BRIDGE_CONFIG` in `~/.gemini/antigravity/mcp_config.json`,
+  causing `dev.agentbus.neon.agent-bus` to crash-loop on `fcntl.flock` (pre-step
+  fix). See [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
 
 See [authentication](implementation-details/agent-authentication.md),
 [routing](implementation-details/vps-instance-routing.md),

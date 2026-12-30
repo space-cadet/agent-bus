@@ -1,0 +1,1 @@
+{"schema_version":1,"event_id":"01MB2M2X4C2VGGT5RQGGH44MD7","kind":"state.set","occurred_at":"2026-12-30T04:42:10.956Z","actor":"deepak","entity":{"type":"task","id":"T14"},"expected_version":1,"data":{"field":"title","value":"Agent Hub v3 Control Plane, Unified Storage & Resilient Workers"}}
