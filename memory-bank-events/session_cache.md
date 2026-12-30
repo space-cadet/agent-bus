@@ -2,32 +2,37 @@
 
 # Session Cache
 
-- **Events Applied**: 166
+- **Events Applied**: 169
 - **Tasks Tracked**: 14
-- **Edits Recorded**: 34
+- **Edits Recorded**: 35
 - **Unresolved Conflicts**: 0
 - **Latest Session File**: [sessions/2026-12-30-night.md](sessions/2026-12-30-night.md)
 - **Current Focus Task**: T14
-- **Latest Activity**: 2026-12-30 11:12:24 GMT+5:30 [T14] — Applied live v2 MCP band-aid (removed AGENT_BUS_BRIDGE_CONFIG from ~/.gemini/antigravity/mcp_config.json) and completed T14 Phase 2: refined Phase 1 server contracts (skipped error class, worker_id cancel routing, host command long-poll, app-chat status telemetry); added zero-dep stdlib HubClient, pluggable drivers (codex, claude, agy w/ dynamic --print-timeout, dotmail v3 31m notifier & strict chat_only client), resilient WorkerRunner (15s lease renewal, auth_epoch/session_epoch invalidation, fcntl.flock write locks), HostDaemon + 4 App Chat drivers w/ max_mode clamping, strictly stateless 14-tool MCP server preserving 400 hints, launchd plist helpers, Phase 2 agent-hub CLI (mcp, host, worker, dotmail, setup-host, setup-worker, doctor, restart), 14 new v3 tests (27/27 tests_v3 passing, 72/72 v2 tests green), and synced knowledge docs.
+- **Latest Activity**: 2026-12-30 17:01:07 GMT+5:30 [T14] — Implemented T14 Phase 3 Steps 1-3 (compat_v1.py legacy /api/* shim, live VPS snapshot dry-run migrator fixes and v3 systemd/Apache deploy templates, zero-build native ES-module v3 Web Hub with static routes) and fixed the macOS SQLite 3.51.0 WAL connect/close deadlock in store.py; verified 36/36 tests_v3 pytest and node --check.
 
 ## Session Handoff
 
-- **Recorded**: 2026-12-30 11:12:24 GMT+5:30
-- **Summary**: T14 Phases 1–2 and the live v2 MCP band-aid are complete, documented, verified (27/27 v3 pytest, 72/72 v2 unittest), and committed. Ready to proceed gradually into Phase 3.
+- **Recorded**: 2026-12-30 17:01:07 GMT+5:30
+- **Summary**: T14 Phase 2 is pushed at b2fbb27; Phase 3 Steps 1-3 (compat_v1.py, migrator hardening + deploy templates, v3 Web Hub, SQLite WAL deadlock fix) and Memory Bank docs are complete locally and verified (36/36 tests_v3 pytest, node --check, read-only VPS dry-run). Legacy v2 files untouched; ready to commit/push and start Stage 1 side-by-side VPS deploy.
 
 ### Next
 
-- Start T14 Phase 3 gradually: add server/compat_v1.py, dry-run migrate VPS snapshot (~/.agent-bus -> ~/.agent-hub/hub.sqlite), cut over VPS systemd + Mac LaunchAgents (dev.agenthub.*), and refactor Web Hub onto /api/v2/ ES modules (or prioritize v3 APK dev.agenthub.hub right after backend cutover).
+- Commit and push T14 Phase 3 Steps 1-3 and updated Memory Bank records.
+- Deploy Stage 1 side-by-side on VPS (agent-hub.service on :8766, Apache /agent-hub/ and /agent-hub-api/, python3 -m venv + pip install -e . since VPS has no uv, migrate ~/.agent-bus to ~/.agent-hub/hub.sqlite).
+- Cut over Stage 2 (/agent-bus/ -> :8766 via compat_v1.py, agent-hub-dotmail.service, Mac LaunchAgents dev.agenthub.*), then execute Phase 4 Android dev.agenthub.hub APK port and E2E.
+
+### Open Questions
+
 - Reload Antigravity Desktop / MCP so removing AGENT_BUS_BRIDGE_CONFIG drops the old embedded v2 bridge.
 - Renew Claude Code subscription (403 oauth_not_allowed_for_organization) before Phase 4 multi-agent T14/T11d E2E verification.
 
 ### References
 
-- `memory-bank/implementation-details/v3-architecture-spec.md`
-- `memory-bank/techContext.md`
-- `memory-bank/systemPatterns.md`
-- `memory-bank/activeContext.md`
 - `memory-bank/tasks/T14.md`
+- `memory-bank/activeContext.md`
+- `memory-bank/implementation-details/v3-architecture-spec.md`
+- `memory-bank/systemPatterns.md`
+- `memory-bank/techContext.md`
 
 ## Active Tasks
 

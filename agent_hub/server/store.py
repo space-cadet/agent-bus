@@ -18,6 +18,12 @@ SYSTEM_AGENT_ID = "system"
 OWNER_PRINCIPAL_ID = "owner:deepak"
 UTC = datetime.timezone.utc
 
+# SQLite 3.51.0 (macOS/Clang) has a C-level mutex lock-order inversion between
+# concurrent sqlite3_open_v2 (connect) and sqlite3_close_v2 (close) on WAL files.
+# Serializing only open/close avoids the deadlock without serializing SQL queries.
+# Lock ordering is strictly: HubStore._write_lock -> _CONN_LIFECYCLE_LOCK.
+_CONN_LIFECYCLE_LOCK = threading.Lock()
+
 
 class HubStore:
     """Thread-safe SQLite WAL database wrapper for Agent Hub v3."""
@@ -32,16 +38,26 @@ class HubStore:
             self.seed_builtin_actors()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=10.0,
-            isolation_level=None,
-            check_same_thread=False,
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 10000")
-        return conn
+        with _CONN_LIFECYCLE_LOCK:
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=10.0,
+                isolation_level=None,
+                check_same_thread=False,
+            )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 10000")
+            return conn
+        except Exception:
+            self._close(conn)
+            raise
+
+    @staticmethod
+    def _close(conn: sqlite3.Connection) -> None:
+        with _CONN_LIFECYCLE_LOCK:
+            conn.close()
 
     def _init_wal(self) -> None:
         with self._write_lock:
@@ -56,7 +72,7 @@ class HubStore:
                     )"""
                 )
             finally:
-                conn.close()
+                self._close(conn)
 
     @contextmanager
     def read_conn(self) -> Iterator[sqlite3.Connection]:
@@ -64,7 +80,7 @@ class HubStore:
         try:
             yield conn
         finally:
-            conn.close()
+            self._close(conn)
 
     @contextmanager
     def write_tx(self) -> Iterator[sqlite3.Connection]:
@@ -79,7 +95,7 @@ class HubStore:
                     conn.execute("ROLLBACK")
                 raise
             finally:
-                conn.close()
+                self._close(conn)
 
     def migrate(self, migrations_dir: Path | None = None) -> list[str]:
         mdir = migrations_dir or MIGRATIONS_DIR
@@ -119,7 +135,7 @@ class HubStore:
                             conn.execute("ROLLBACK")
                         raise
             finally:
-                conn.close()
+                self._close(conn)
         return applied
 
     @staticmethod
@@ -192,7 +208,7 @@ class HubStore:
                 try:
                     conn.execute(f"VACUUM INTO '{escaped}'")
                 finally:
-                    conn.close()
+                    self._close(conn)
             try:
                 os.chmod(tmp, 0o600)
             except OSError:

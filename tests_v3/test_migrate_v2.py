@@ -49,15 +49,40 @@ def _build_fake_v2(src: Path) -> dict[str, str]:
     rconn.execute("INSERT INTO host_catalog VALUES('deepak-mac','demo','Demo Repo','code','{\"git\":true}',1,'read_write',?)", (now,))
     rconn.execute("INSERT INTO projects VALUES('demo','Demo Repo','deepak-mac','workspace',0,'[\"neon\"]','{\"neon\":\"read_only\"}',?,?,0,3)", (now - 100, now))
     rconn.execute("INSERT INTO policies VALUES('demo','room1','{\"title\":\"Room One\",\"membership\":\"inherit\",\"autonomy\":\"auto\"}')")
+    rconn.execute("INSERT INTO policies VALUES('demo','empty-room','{\"title\":\"Empty Room\",\"membership\":\"custom\",\"participants\":[\"codex\"],\"autonomy\":\"auto\"}')")
     rconn.execute(
         "INSERT INTO instances VALUES('neon@mac:room1',?,?,?)",
-        (sha256_hex(worker_tok), json.dumps({"agent": "neon", "host": "deepak-mac", "location": "room1", "projects": ["*"], "state": "idle"}), now),
+        (
+            sha256_hex(worker_tok),
+            json.dumps(
+                {
+                    "agent": "neon",
+                    "host": "deepak-mac",
+                    "location": "room1",
+                    "projects": ["*"],
+                    "state": "idle",
+                    "last_turn": {"project": "demo", "thread_id": "room1", "model": "gemini-2.5-pro", "status": "ok", "duration_sec": 4.2},
+                }
+            ),
+            now,
+        ),
     )
     rconn.execute(
         "INSERT INTO deliveries VALUES(1,'demo','room1',2,'deepak','neon','handoff',NULL,0,'queued_offline',NULL,NULL,0,?,'',NULL,'read_only',NULL,0,0)",
         (now,),
     )
-    rconn.execute("INSERT INTO host_app_chats VALUES('deepak-mac','{\"apps\":{}}',?)", (now,))
+    rconn.execute(
+        "INSERT INTO host_app_chats VALUES('deepak-mac',?,?)",
+        (
+            json.dumps(
+                {
+                    "status": {"codex": {"available": True, "error": "", "count": 1}},
+                    "chats": [{"app": "codex", "id": "c1", "title": "Codex Chat", "updated_at": now}],
+                }
+            ),
+            now,
+        ),
+    )
     rconn.commit()
     rconn.close()
 
@@ -104,6 +129,8 @@ def test_migrate_v2_dry_run_idempotent_and_token_compat(tmp_path: Path) -> None:
     # Second run is completely idempotent (0 duplicate inserts)
     run2 = migrate_v2(src, dst, dry_run=False)
     assert run2["messages"] == 0
+    assert run2["chats"] == 0
+    assert run2["read_cursors"] == 0
     assert run2["devices"] == 0
     assert run2["agent_tokens"] == 0
     assert run2["queued_jobs"] == 0
@@ -113,16 +140,35 @@ def test_migrate_v2_dry_run_idempotent_and_token_compat(tmp_path: Path) -> None:
     cfg = ServerConfig.from_env(base_dir=dst)
     app = create_app(cfg)
     with TestClient(app) as c:
+        adm_h = {"Authorization": f"Bearer {toks['admin']}"}
         for role_key, expected_role in (("admin", "admin"), ("device", "device"), ("neon", "agent"), ("host", "host"), ("worker", "worker")):
             me = c.get("/api/v2/auth/me", headers={"Authorization": f"Bearer {toks[role_key]}"})
             assert me.status_code == 200
             assert me.json()["principal"]["role"] == expected_role
 
-        chats = c.get("/api/v2/chats", headers={"Authorization": f"Bearer {toks['admin']}"}).json()["chats"]
-        assert len(chats) == 1
-        cid = chats[0]["chat_id"]
-        msgs = c.get(f"/api/v2/chats/{cid}/messages", headers={"Authorization": f"Bearer {toks['admin']}"}).json()["messages"]
+        chats = c.get("/api/v2/chats", headers=adm_h).json()["chats"]
+        assert len(chats) == 2
+        by_slug = {ch["slug"]: ch for ch in chats}
+        assert "empty-room" in by_slug
+        assert by_slug["empty-room"]["effective_members"] == ["codex"]
+
+        cid = by_slug["room1"]["chat_id"]
+        msgs = c.get(f"/api/v2/chats/{cid}/messages", headers=adm_h).json()["messages"]
         assert [m["seq"] for m in msgs] == [1, 2]
         assert msgs[0]["sender_id"] == "neon"
         assert msgs[0]["meta"]["legacy_sender"] == "antigravity"
         assert msgs[1]["reply_to_message_id"] == msgs[0]["message_id"]
+
+        # Migrated flat host_app_chats normalized into v3 apps and surfaced in compat /api/app-chats
+        v2_apps = c.get("/api/v2/host/app-chats", headers=adm_h).json()["hosts"][0]["data"]
+        assert v2_apps["apps"]["codex"][0]["id"] == "c1"
+        assert v2_apps["status"]["codex"]["available"] is True
+        v1_apps = c.get("/api/app-chats", headers=adm_h).json()["hosts"][0]
+        assert v1_apps["chats"][0]["id"] == "c1"
+
+        # Migrated worker last_turn and owner self-sent read cursor reflected in /api/overview
+        ov = c.get("/api/overview", headers=adm_h).json()
+        assert ov["counts"]["unread"] == 0
+        inst = next(i for i in ov["instances"] if i["instance_id"] == "neon@mac:room1")
+        assert inst["last_turn"]["status"] == "ok"
+        assert inst["last_turn"]["project"] == "demo"

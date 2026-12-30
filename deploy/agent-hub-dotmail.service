@@ -1,0 +1,14 @@
+[Unit]
+Description=Agent Hub v3 on-demand Dotmail wake notifier
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/agent-bus
+ExecStart=%h/agent-bus/.venv/bin/agent-hub dotmail notify --config %h/.agent-hub/dotmail/notifier.json --state %h/.agent-hub/dotmail/wake-state.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

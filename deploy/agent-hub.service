@@ -1,0 +1,17 @@
+[Unit]
+Description=Agent Hub v3 Control Plane API
+After=network.target
+
+[Service]
+Type=simple
+User=cloudy
+WorkingDirectory=/home/cloudy/agent-bus
+Environment=AGENT_HUB_BASE_DIR=/home/cloudy/.agent-hub
+Environment=AGENT_HUB_PUBLIC_URL=https://quantumofgravity.com/agent-hub
+ExecStart=/home/cloudy/agent-bus/.venv/bin/agent-hub serve --host 127.0.0.1 --port 8766
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

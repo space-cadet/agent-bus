@@ -116,6 +116,95 @@ def _open_ro_sqlite(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _normalize_v2_app_chats(raw_json: str, fallback_updated: float) -> str:
+    try:
+        data = json.loads(raw_json or "{}")
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    apps: dict[str, list[dict[str, Any]]] = {}
+    seen: set[tuple[str, str]] = set()
+    raw_apps = data.get("apps")
+    if isinstance(raw_apps, dict):
+        for app_name, items in raw_apps.items():
+            if not isinstance(items, list):
+                continue
+            bucket = apps.setdefault(str(app_name), [])
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                key = (str(item.get("app") or app_name), str(item.get("id") or ""))
+                if key[1] and key not in seen:
+                    seen.add(key)
+                    bucket.append(item)
+    raw_chats = data.get("chats")
+    if isinstance(raw_chats, list):
+        for item in raw_chats:
+            if not isinstance(item, dict):
+                continue
+            app_name = str(item.get("app") or "").strip()
+            cid = str(item.get("id") or "").strip()
+            if not app_name or not cid or (app_name, cid) in seen:
+                continue
+            seen.add((app_name, cid))
+            apps.setdefault(app_name, []).append(item)
+    status = data.get("status") if isinstance(data.get("status"), dict) else {}
+    upd = data.get("updated_at")
+    updated_at = float(upd) if isinstance(upd, (int, float)) and upd > 0 else fallback_updated
+    return json.dumps({"apps": apps, "status": status, "updated_at": updated_at})
+
+
+def _normalize_v2_worker_telemetry(info: dict[str, Any], state: str) -> dict[str, Any]:
+    raw_tel = info.get("telemetry")
+    tel = dict(raw_tel) if isinstance(raw_tel, dict) else {}
+    raw_lt = info.get("last_turn")
+    if isinstance(raw_lt, dict) and "last_turn" not in tel:
+        lt: dict[str, Any] = {}
+        for src_k, dst_k in (
+            ("project", "project_id"),
+            ("project_id", "project_id"),
+            ("thread_id", "chat_id"),
+            ("chat_id", "chat_id"),
+            ("job_id", "job_id"),
+            ("message_id", "message_id"),
+            ("model", "model"),
+            ("effort", "effort"),
+            ("duration_sec", "duration_sec"),
+            ("status", "status"),
+            ("error", "error"),
+            ("usage", "usage"),
+            ("finished_at", "finished_at"),
+        ):
+            if raw_lt.get(src_k) is not None and dst_k not in lt:
+                lt[dst_k] = raw_lt[src_k]
+        if lt:
+            tel["last_turn"] = lt
+    raw_act = info.get("activity")
+    if state == "busy" and isinstance(raw_act, dict) and "activity" not in tel:
+        act: dict[str, Any] = {}
+        for src_k, dst_k in (
+            ("project", "project_id"),
+            ("project_id", "project_id"),
+            ("thread_id", "chat_id"),
+            ("chat_id", "chat_id"),
+            ("job_id", "job_id"),
+            ("message_id", "message_id"),
+            ("sender", "sender_id"),
+            ("sender_id", "sender_id"),
+            ("workspace_access", "workspace_access"),
+            ("model", "model"),
+            ("effort", "effort"),
+            ("started_at", "started_at"),
+            ("phase", "phase"),
+        ):
+            if raw_act.get(src_k) is not None and dst_k not in act:
+                act[dst_k] = raw_act[src_k]
+        if act:
+            tel["activity"] = act
+    return tel
+
+
 def migrate_v2(
     source_dir: Path,
     target_dir: Path,
@@ -449,7 +538,7 @@ def migrate_v2(
                                 state = "idle"
                             caps = info.get("capabilities") if isinstance(info.get("capabilities"), dict) else {}
                             projects_list = info.get("projects") if isinstance(info.get("projects"), list) and info.get("projects") else ["*"]
-                            tel = info.get("telemetry") if isinstance(info.get("telemetry"), dict) else {}
+                            tel = _normalize_v2_worker_telemetry(info, state)
                             conn.execute(
                                 """INSERT INTO workers
                                    (worker_id, agent_id, host_id, principal_id, location, state,
@@ -490,7 +579,7 @@ def migrate_v2(
                                    ON CONFLICT(host_id) DO UPDATE SET
                                      data_json = excluded.data_json,
                                      updated_at = excluded.updated_at""",
-                                (hid, str(hc["data"] or "{}"), upd),
+                                (hid, _normalize_v2_app_chats(str(hc["data"] or "{}"), upd), upd),
                             )
                             summary["host_app_chats"] += 1
 
@@ -516,8 +605,14 @@ def migrate_v2(
                 with closing(_open_ro_sqlite(bus_db)) as bconn:
                     if _table_exists(bconn, "messages"):
                         rows = bconn.execute("SELECT * FROM messages ORDER BY id ASC").fetchall()
-                        # First ensure all chats referenced by messages or policies exist
-                        thread_ids = sorted({str(r["thread_id"] or "general") for r in rows})
+                    else:
+                        rows = []
+                    # Ensure all chats referenced by messages OR routing policies exist (including empty rooms)
+                    thread_ids = sorted(
+                        {str(r["thread_id"] or "general") for r in rows}
+                        | {room for (p_name, room) in policies if p_name == proj_id}
+                    )
+                    if thread_ids:
                         for tid in thread_ids:
                             pol = policies.get((proj_id, tid), {})
                             raw_mode = pol.get("membership")
@@ -650,6 +745,32 @@ def migrate_v2(
                             )
                             msg_ulid_by_legacy[(proj_id, legacy_id)] = msg_id
                             summary["messages"] += 1
+
+                    # Seed owner read cursor up to owner's own latest sent message in each chat
+                    for (p_key, _tid), cid in chat_ulid_by_key.items():
+                        if p_key != proj_id:
+                            continue
+                        own_row = conn.execute(
+                            "SELECT MAX(seq) FROM messages WHERE chat_id = ? AND sender_id = ?",
+                            (cid, OWNER_AGENT_ID),
+                        ).fetchone()
+                        own_seq = int(own_row[0] or 0) if own_row and own_row[0] is not None else 0
+                        if own_seq > 0:
+                            cur_row = conn.execute(
+                                "SELECT last_read_seq FROM read_cursors WHERE principal_id = ? AND chat_id = ?",
+                                (OWNER_PRINCIPAL_ID, cid),
+                            ).fetchone()
+                            prev_seq = int(cur_row["last_read_seq"] or 0) if cur_row else 0
+                            if own_seq > prev_seq:
+                                conn.execute(
+                                    """INSERT INTO read_cursors(principal_id, chat_id, last_read_seq, updated_at)
+                                       VALUES (?, ?, ?, ?)
+                                       ON CONFLICT(principal_id, chat_id) DO UPDATE SET
+                                         last_read_seq = MAX(read_cursors.last_read_seq, excluded.last_read_seq),
+                                         updated_at = excluded.updated_at""",
+                                    (OWNER_PRINCIPAL_ID, cid, own_seq, now),
+                                )
+                                summary["read_cursors"] += 1
 
                     if _table_exists(bconn, "cursors"):
                         for cur_row in bconn.execute("SELECT * FROM cursors").fetchall():

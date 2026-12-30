@@ -300,7 +300,7 @@ def _codex_action(base_dir: Path, action: str, payload: dict[str, Any]) -> dict[
         raise RuntimeError("codex CLI not found")
     mode = str(payload.get("mode") or "read_only")
     tid = str(payload.get("id") or "")
-    prompt = str(payload.get("prompt") or "").strip()
+    prompt = str(payload.get("prompt") or payload.get("text") or "").strip()
     model = str(payload.get("model") or "").strip()
 
     if action == "stop":
@@ -477,7 +477,7 @@ def _read_agy_transcript(brain_root: Path, conv_id: str, max_messages: int = 40)
 
 def _agy_desktop_action(base_dir: Path, action: str, payload: dict[str, Any]) -> dict[str, Any]:
     cid = str(payload.get("id") or "")
-    prompt = str(payload.get("prompt") or "").strip()
+    prompt = str(payload.get("prompt") or payload.get("text") or "").strip()
     model = str(payload.get("model") or "").strip()
     title = str(payload.get("title") or "").strip()
 
@@ -649,7 +649,7 @@ def _agy_cli_action(base_dir: Path, action: str, payload: dict[str, Any]) -> dic
     if not agy_bin:
         raise RuntimeError("agy CLI not found")
     cid = str(payload.get("id") or "")
-    prompt = str(payload.get("prompt") or "").strip()
+    prompt = str(payload.get("prompt") or payload.get("text") or "").strip()
     model = str(payload.get("model") or "").strip()
     mode = str(payload.get("mode") or "read_only")
 
@@ -728,7 +728,7 @@ def _claude_action(base_dir: Path, action: str, payload: dict[str, Any]) -> dict
     if not claude_bin:
         raise RuntimeError("claude CLI not found")
     sid = str(payload.get("id") or "")
-    prompt = str(payload.get("prompt") or "").strip()
+    prompt = str(payload.get("prompt") or payload.get("text") or "").strip()
     model = str(payload.get("model") or "").strip()
     mode = str(payload.get("mode") or "read_only")
 

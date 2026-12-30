@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, Query, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
 from agent_hub import __version__
 from agent_hub.server.auth import (
+    LEGACY_SESSION_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     SESSION_TTL_SEC,
     AuthPrincipal,
@@ -22,6 +25,7 @@ from agent_hub.server.auth import (
     require_host_or_owner,
     require_owner,
     require_worker_or_owner,
+    verify_session_value,
 )
 from agent_hub.server.chats import ChatService
 from agent_hub.server.config import ServerConfig, load_or_create_server_bootstrap
@@ -74,6 +78,30 @@ class Services:
     jobs: JobService
     workers: WorkerService
     app_chats: HostAppChatService
+
+
+_JS_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.js$")
+
+
+def _resolve_hub_dir(config: ServerConfig) -> Path:
+    if config.hub_dir is not None:
+        return config.hub_dir.expanduser().resolve()
+    return (Path(__file__).resolve().parents[2] / "hub").resolve()
+
+
+def _has_valid_owner_cookie(svc: Services, request: Request) -> bool:
+    cookie_val = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if cookie_val and verify_session_value(svc.auth.session_secret, cookie_val, legacy=False):
+        return True
+    legacy_val = request.cookies.get(LEGACY_SESSION_COOKIE_NAME, "")
+    return bool(legacy_val and verify_session_value(svc.auth.session_secret, legacy_val, legacy=True))
+
+
+def _serve_hub_asset(path: Path, media_type: str, *, no_store: bool = False) -> FileResponse:
+    if not path.is_file():
+        raise ApiError(404, "not_found", "Web Hub asset not found")
+    cache_hdr = "no-store" if no_store else "no-cache"
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": cache_hdr})
 
 
 def _is_secure_cookie(config: ServerConfig, request: Request) -> bool:
@@ -183,11 +211,53 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.services = svc
 
     @app.exception_handler(ApiError)
-    async def _api_error_handler(_req: Request, exc: ApiError) -> JSONResponse:
+    async def _api_error_handler(req: Request, exc: ApiError) -> JSONResponse:
+        if req.url.path.startswith("/api/") and not req.url.path.startswith("/api/v2/"):
+            content: dict[str, Any] = {"error": exc.message, "code": exc.code}
+            content.update(exc.extra)
+            return JSONResponse(status_code=exc.status_code, content=content)
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
 
     def current_principal(request: Request) -> AuthPrincipal:
         return svc.auth.authenticate_request(request)
+
+    # -------------------- Web Hub v3 Static Routes --------------------
+    hub_dir = _resolve_hub_dir(cfg)
+    js_dir = (hub_dir / "js").resolve()
+
+    @app.get("/", include_in_schema=False)
+    def web_hub_root(request: Request) -> FileResponse:
+        target = "v3.html" if _has_valid_owner_cookie(svc, request) else "v3-login.html"
+        return _serve_hub_asset(hub_dir / target, "text/html; charset=utf-8", no_store=True)
+
+    @app.get("/login.html", include_in_schema=False)
+    def web_hub_login() -> FileResponse:
+        return _serve_hub_asset(hub_dir / "v3-login.html", "text/html; charset=utf-8", no_store=True)
+
+    @app.get("/manifest.json", include_in_schema=False)
+    def web_hub_manifest() -> FileResponse:
+        return _serve_hub_asset(hub_dir / "manifest-v3.json", "application/manifest+json")
+
+    @app.get("/hub.css", include_in_schema=False)
+    def web_hub_base_css() -> FileResponse:
+        return _serve_hub_asset(hub_dir / "hub.css", "text/css; charset=utf-8")
+
+    @app.get("/v3.css", include_in_schema=False)
+    def web_hub_v3_css() -> FileResponse:
+        return _serve_hub_asset(hub_dir / "v3.css", "text/css; charset=utf-8")
+
+    @app.get("/icon.svg", include_in_schema=False)
+    def web_hub_icon() -> FileResponse:
+        return _serve_hub_asset(hub_dir / "icon.svg", "image/svg+xml")
+
+    @app.get("/js/{filename:path}", include_in_schema=False)
+    def web_hub_js(filename: str) -> FileResponse:
+        if not _JS_FILENAME_RE.match(filename):
+            raise ApiError(404, "not_found", "Web Hub script not found")
+        candidate = (js_dir / filename).resolve()
+        if candidate.parent != js_dir or not candidate.is_relative_to(js_dir):
+            raise ApiError(404, "not_found", "Web Hub script not found")
+        return _serve_hub_asset(candidate, "application/javascript; charset=utf-8")
 
     # -------------------- Health --------------------
     @app.get("/healthz")
@@ -861,5 +931,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 svc.events.unsubscribe(sid)
 
         return StreamingResponse(_gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    if cfg.enable_compat_v1:
+        from agent_hub.server.compat_v1 import register_compat_v1_routes
+
+        register_compat_v1_routes(app, svc, bootstrap=bootstrap)
 
     return app

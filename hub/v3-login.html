@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#090f1d">
+  <title>Sign in · Agent Hub</title>
+  <link rel="icon" href="./icon.svg">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./hub.css?v=13">
+  <link rel="stylesheet" href="./v3.css?v=1">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="brand-row">
+      <img src="./icon.svg" alt="" width="36" height="36">
+      <div>
+        <h1>Agent Hub</h1>
+        <p class="muted">Unified chats, resilient workers, projects &amp; device pairing</p>
+      </div>
+    </div>
+    <form id="login-form" autocomplete="off">
+      <label for="token">Administrator token</label>
+      <input id="token" type="password" required placeholder="Enter Agent Hub admin token" autofocus>
+      <button type="submit" class="btn primary full">Sign in</button>
+      <p id="error" class="error" role="alert"></p>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const form = document.getElementById('login-form');
+      const tokenEl = document.getElementById('token');
+      const errEl = document.getElementById('error');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errEl.textContent = '';
+        const token = tokenEl.value.trim();
+        if (!token) {
+          errEl.textContent = 'Enter an administrator token';
+          return;
+        }
+        try {
+          const res = await fetch('./api/v2/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = (data && data.error && typeof data.error === 'object')
+              ? (data.error.message || data.error.code)
+              : (data && data.error);
+            throw new Error(msg || `HTTP ${res.status}`);
+          }
+          location.reload();
+        } catch (err) {
+          errEl.textContent = err.message || 'Could not sign in';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

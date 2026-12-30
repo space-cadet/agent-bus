@@ -56,6 +56,8 @@ class ServerConfig:
     host_online_ttl_sec: int = 180
     sweeper_interval_sec: float = 5.0
     max_a2a_hops_default: int = 6
+    enable_compat_v1: bool = True
+    hub_dir: Path | None = None
 
     @property
     def server_json_path(self) -> Path:
@@ -68,6 +70,7 @@ class ServerConfig:
         base_dir: Path | str | None = None,
         db_path: Path | str | None = None,
         public_url: str | None = None,
+        hub_dir: Path | str | None = None,
     ) -> "ServerConfig":
         raw_base = base_dir if base_dir is not None else os.environ.get("AGENT_HUB_BASE_DIR", "")
         resolved_base = (
@@ -82,6 +85,12 @@ class ServerConfig:
             else (resolved_base / "hub.sqlite").resolve()
         )
         env_public = public_url if public_url is not None else os.environ.get("AGENT_HUB_PUBLIC_URL", "")
+        raw_hub_dir = hub_dir if hub_dir is not None else os.environ.get("AGENT_HUB_WEB_DIR", "")
+        resolved_hub_dir = (
+            Path(raw_hub_dir).expanduser().resolve()
+            if str(raw_hub_dir).strip()
+            else (Path(__file__).resolve().parents[2] / "hub").resolve()
+        )
         return cls(
             base_dir=resolved_base,
             db_path=resolved_db,
@@ -94,6 +103,8 @@ class ServerConfig:
             worker_online_ttl_sec=max(10, _env_int("AGENT_HUB_WORKER_ONLINE_TTL_SEC", 90)),
             host_online_ttl_sec=max(10, _env_int("AGENT_HUB_HOST_ONLINE_TTL_SEC", 180)),
             sweeper_interval_sec=max(0.2, _env_float("AGENT_HUB_SWEEPER_INTERVAL_SEC", 5.0)),
+            enable_compat_v1=_env_opt_bool("AGENT_HUB_ENABLE_COMPAT_V1") is not False,
+            hub_dir=resolved_hub_dir,
         )
 
 
