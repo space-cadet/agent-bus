@@ -643,8 +643,12 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         require_worker_or_owner(principal, worker_id)
         # Ensure worker exists before opening stream
         with svc.store.read_conn() as conn:
-            if not conn.execute("SELECT 1 FROM workers WHERE worker_id = ?", (worker_id,)).fetchone():
+            wrow = conn.execute(
+                "SELECT agent_id FROM workers WHERE worker_id = ?", (worker_id,)
+            ).fetchone()
+            if not wrow:
                 raise ApiError(404, "worker_not_found", f"Worker not found: {worker_id}")
+            worker_agent_id = str(wrow["agent_id"])
 
         async def _gen() -> AsyncIterator[str]:
             sid, q = svc.events.subscribe()
@@ -663,9 +667,20 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                         yield ": keepalive\n\n"
                         continue
                     etype = str(ev.get("event_type") or "")
-                    if etype == "job.cancelled" and ev.get("payload", {}).get("worker_id") in (None, worker_id):
-                        yield f"event: cancel\ndata: {json.dumps(ev['payload'], ensure_ascii=False)}\n\n"
-                    if etype in ("job.queued", "job.updated"):
+                    payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                    if etype == "job.cancelled":
+                        ev_wid = payload.get("worker_id")
+                        ev_aid = payload.get("agent_id")
+                        if ev_wid == worker_id or (ev_wid is None and ev_aid in (None, worker_agent_id)):
+                            yield f"event: cancel\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    should_try_claim = (
+                        (etype == "job.queued" and payload.get("agent_id") in (None, worker_agent_id))
+                        or (
+                            etype == "job.updated"
+                            and payload.get("state") in ("queued", "succeeded", "failed", "timed_out", "cancelled")
+                        )
+                    )
+                    if should_try_claim:
                         job = await asyncio.to_thread(svc.jobs.claim_next_job, worker_id)
                         if job is not None:
                             yield f"event: job\ndata: {json.dumps(job, ensure_ascii=False)}\n\n"
@@ -713,9 +728,36 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         return svc.app_chats.sync_app_chats(host_id, payload)
 
     @app.post("/api/v2/hosts/{host_id}/commands/poll")
-    def poll_host_command(host_id: str, principal: AuthPrincipal = Depends(current_principal)) -> dict[str, Any]:
+    async def poll_host_command(
+        host_id: str,
+        timeout_sec: float = Query(default=0.0, ge=0.0, le=60.0),
+        principal: AuthPrincipal = Depends(current_principal),
+    ) -> dict[str, Any]:
         require_host_or_owner(principal, host_id)
-        return {"command": svc.app_chats.poll_command(host_id)}
+        cmd = await asyncio.to_thread(svc.app_chats.poll_command, host_id)
+        if cmd is not None or timeout_sec <= 0:
+            return {"command": cmd}
+        sid, q = svc.events.subscribe()
+        deadline = time.monotonic() + timeout_sec
+        try:
+            # Re-check once after subscribing so queued commands cannot be missed.
+            cmd = await asyncio.to_thread(svc.app_chats.poll_command, host_id)
+            if cmd is not None:
+                return {"command": cmd}
+            while time.monotonic() < deadline:
+                wait = max(0.05, min(15.0, deadline - time.monotonic()))
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=wait)
+                except asyncio.TimeoutError:
+                    continue
+                payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                if ev.get("event_type") == "host.command_queued" and payload.get("host_id") == host_id:
+                    cmd = await asyncio.to_thread(svc.app_chats.poll_command, host_id)
+                    if cmd is not None:
+                        return {"command": cmd}
+            return {"command": None}
+        finally:
+            svc.events.unsubscribe(sid)
 
     @app.post("/api/v2/hosts/{host_id}/commands/{command_id}/result")
     def complete_host_command(

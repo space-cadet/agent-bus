@@ -1,6 +1,6 @@
 # Active Context — Agent Bus
 
-*Updated: 2026-12-30 03:20:00 IST*
+*Updated: 2026-12-30 11:12:00 IST*
 
 Current focus, task states, recent work and next steps are owned by the event
 store in `memory-bank-events/`. Load its generated
@@ -93,10 +93,13 @@ store in `memory-bank-events/`. Load its generated
   pluggable drivers and strictly stateless stdlib MCP (removing
   `AGENT_BUS_BRIDGE_CONFIG`); 3 permission tiers in v3.0; and `/api/v2/` + thin
   `compat_v1.py` shim on `/agent-bus/` for zero-downtime Android/Web Hub cutover
-  (folding `T11d` E2E verification into `T14`). Note: live v2 currently still
-  has `AGENT_BUS_BRIDGE_CONFIG` in `~/.gemini/antigravity/mcp_config.json`,
-  causing `dev.agentbus.neon.agent-bus` to crash-loop on `fcntl.flock` (pre-step
-  fix). See [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
+  (folding `T11d` E2E verification into `T14`). Note: the live v2 pre-step is
+  done (`AGENT_BUS_BRIDGE_CONFIG` removed from
+  `~/.gemini/antigravity/mcp_config.json`; reload Desktop/MCP to drop the old
+  embedded bridge), and T14 Phases 1–2 are complete (`agent_hub/` control plane
+  plus zero-dep stdlib host/worker/drivers/MCP/CLI, 27 v3 tests + 72 v2 tests
+  passing). See
+  [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
 
 See [authentication](implementation-details/agent-authentication.md),
 [routing](implementation-details/vps-instance-routing.md),

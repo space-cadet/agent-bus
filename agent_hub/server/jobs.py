@@ -30,6 +30,7 @@ ERROR_CLASSES = (
     "revoked",
     "timeout",
     "cancelled",
+    "skipped",
     "internal",
 )
 RETRYABLE_STATES = {"failed", "timed_out", "cancelled", "deferred", "skipped"}
@@ -271,10 +272,14 @@ class JobService:
                     "lease_token": lease_token,
                     "lease_expires_at": lease_exp,
                     "chat_id": cid,
+                    "chat_slug": crow["slug"],
+                    "chat_title": str(crow["title"] or crow["slug"] or cid),
                     "project_id": pid,
                     "message_id": str(job["message_id"]),
                     "agent_id": agent_id,
                     "sender_id": str(job["sender_id"]),
+                    "effective_members": sorted(effective_members_for_chat(conn, crow)),
+                    "from_owner": str(job["sender_id"]) == OWNER_AGENT_ID,
                     "workspace_access": eff_ws,
                     "auth_epoch": auth_epoch,
                     "session_epoch": sess_epoch,
@@ -507,6 +512,9 @@ class JobService:
                         f"job_failed_{error_class}",
                         f"Job for `{agent_id}` failed ({error_class}): {clean_err}",
                     )
+            elif error_class == "skipped":
+                new_state = "skipped"
+                finished_at = ts
             elif error_class == "timeout":
                 # Never blindly auto-retry timeouts (especially mid-run read_write edits).
                 new_state = "timed_out"
@@ -611,7 +619,7 @@ class JobService:
                     project_id=row["project_id"],
                     chat_id=str(row["chat_id"]),
                     actor_id=principal.agent_id or principal.principal_id,
-                    payload={"job_id": job_id, "agent_id": row["agent_id"], "reason": clean_reason},
+                    payload={"job_id": job_id, "agent_id": row["agent_id"], "worker_id": row["worker_id"], "reason": clean_reason},
                     created_at=ts,
                 )
             )

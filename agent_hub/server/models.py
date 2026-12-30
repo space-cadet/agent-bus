@@ -30,6 +30,7 @@ ErrorClass = Literal[
     "revoked",
     "timeout",
     "cancelled",
+    "skipped",
     "internal",
 ]
 RoleKind = Literal["admin", "device", "agent", "worker", "host"]

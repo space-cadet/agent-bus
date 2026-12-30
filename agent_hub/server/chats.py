@@ -299,7 +299,7 @@ class ChatService:
                     project_id=project_id,
                     chat_id=chat_id,
                     actor_id="system",
-                    payload={"job_id": r["job_id"], "agent_id": r["agent_id"], "reason": reason},
+                    payload={"job_id": r["job_id"], "agent_id": r["agent_id"], "worker_id": r["worker_id"], "reason": reason},
                     created_at=now,
                 )
             )

@@ -80,7 +80,7 @@ def sanitize_activity(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     out: dict[str, Any] = {}
-    for k in ("project_id", "chat_id", "sender_id", "workspace_access", "model", "effort", "phase"):
+    for k in ("project_id", "chat_id", "job_id", "message_id", "sender_id", "workspace_access", "model", "effort", "phase"):
         v = _clean_short(raw.get(k), 120)
         if v:
             out[k] = v
@@ -94,7 +94,7 @@ def sanitize_last_turn(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     out: dict[str, Any] = {}
-    for k in ("project_id", "chat_id", "model", "effort", "status"):
+    for k in ("project_id", "chat_id", "job_id", "message_id", "model", "effort", "status"):
         v = _clean_short(raw.get(k), 120)
         if v:
             out[k] = v
@@ -215,6 +215,11 @@ def sanitize_telemetry(raw: Any, existing: dict[str, Any] | None = None) -> dict
             out["probe_error"] = err
         else:
             out.pop("probe_error", None)
+    for k in ("models_updated_at", "quota_updated_at"):
+        if k in raw:
+            ts_val = _opt_float(raw.get(k))
+            if ts_val is not None and ts_val > 0:
+                out[k] = ts_val
     out["updated_at"] = _opt_float(raw.get("updated_at")) or time.time()
     return out
 
@@ -474,7 +479,22 @@ class HostAppChatService:
                     continue
                 cleaned = [item for item in (sanitize_app_chat_item(x) for x in entries[:200]) if item]
                 clean_apps[app_name] = cleaned
-        payload = {"apps": clean_apps, "updated_at": now}
+        clean_status: dict[str, dict[str, Any]] = {}
+        raw_status = data.get("status") if isinstance(data.get("status"), dict) else {}
+        for app_name in APP_CHAT_APPS:
+            st = raw_status.get(app_name)
+            if not isinstance(st, dict):
+                continue
+            item: dict[str, Any] = {
+                "available": bool(st.get("available")),
+                "error": _clean_short(st.get("error"), 180),
+                "count": max(0, _opt_int(st.get("count")) or 0),
+            }
+            upd = _opt_float(st.get("updated_at"))
+            if upd is not None and upd > 0:
+                item["updated_at"] = upd
+            clean_status[app_name] = item
+        payload = {"apps": clean_apps, "status": clean_status, "updated_at": now}
         with self.store.write_tx() as conn:
             if not conn.execute("SELECT 1 FROM hosts WHERE host_id = ?", (hid,)).fetchone():
                 raise ApiError(404, "host_not_found", f"Unknown host: {hid}")

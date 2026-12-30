@@ -193,7 +193,7 @@ def enforce_project_downgrades(
                     project_id=project_id,
                     chat_id=str(r["chat_id"]),
                     actor_id="system",
-                    payload={"job_id": r["job_id"], "agent_id": r["agent_id"], "reason": reason},
+                    payload={"job_id": r["job_id"], "agent_id": r["agent_id"], "worker_id": r["worker_id"], "reason": reason},
                     created_at=now,
                 )
             )
@@ -270,7 +270,7 @@ def revoke_ineligible_project_jobs(
                     project_id=project_id,
                     chat_id=cid,
                     actor_id="system",
-                    payload={"job_id": r["job_id"], "agent_id": r["agent_id"], "reason": reason},
+                    payload={"job_id": r["job_id"], "agent_id": r["agent_id"], "worker_id": r["worker_id"], "reason": reason},
                     created_at=now,
                 )
             )

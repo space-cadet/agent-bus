@@ -1,6 +1,6 @@
 # System Patterns — Agent Bus
 
-*Updated: 2026-12-30 10:15:00 IST*
+*Updated: 2026-12-30 11:12:00 IST*
 
 ## Architecture Overview
 1. **Messaging and API (`agent_bus_mcp.py`, `v2.0.0`):**
@@ -42,6 +42,11 @@
    - `DirectoryService` + `RouterService` enforce `401` auth and `403` zero-metadata room membership **before** `400` recipient validation (strict canonical IDs, room-scoped hints only).
    - `ProjectService`, `ChatService`, `JobService`, `WorkerService`, and `HostAppChatService` provide decoupled default teams vs. `workspace_access`, instant host-ceiling/team downgrade revocation, standalone/movable chats with `session_epoch` bumps, least-privilege agent reads + `FTS5` search, single-writer `read_write` serialization, 90s renewable leases, error-class recovery (never blind-retrying mid-run timeouts), thread `system_event` notices, and `validate_worker_id` allowing `@` (e.g. `neon@mac:room1`).
    - `migrate_v2.py` performs read-only, dry-runnable, idempotent v2 → v3 imports using deterministic timestamp+seed ULIDs, `legacy_source_key` deduplication, exact `SHA-256` credential hashes, and `session_secret` preservation. See [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
+9. **Agent Hub v3 Host, Resilient Workers & Stateless MCP (`agent_hub/{clients,drivers,worker,host}/`, `T14` Phase 2):**
+   - **Shared HTTP/SSE client (`clients/http.py`):** Zero-dep stdlib `HubClient` with Cloudflare-safe `User-Agent` (`agent-hub-client/3.0`), fail-closed token resolution, SSE frame parsing, atomic `0600` JSON writes, and `HubHttpError` preserving full JSON error payloads (`400 invalid_recipients` hints).
+   - **Pluggable drivers (`drivers/`):** `AgentDriver` implementations for `codex`, `claude`, `agy`, and `dotmail` run subprocesses with stripped `AGENT_HUB_*`/`AGENT_BUS_*` env vars, prompt on stdin, and process-group `SIGTERM`/`SIGKILL` cancellation. `AgyDriver` dynamically sets `--print-timeout` from v3 10m/30m job caps and injects built-in file-tool-only sandbox rules; `DotmailNotifier`/`DotmailClient` reserve the 31m cooldown before SMTP, enforce `single_room`/`room_aware` + `owner_only_rooms` + strict `chat_only`, and skip unauthorized jobs cleanly via `error_class="skipped"`.
+   - **Resilient workers & host daemon (`worker/`, `host/`):** `WorkerRunner` enforces a singleton `fcntl.flock`, consumes `/api/v2/workers/{id}/stream` (filtered by `worker_id`/`agent_id`), renews job leases every 15s, invalidates CLI sessions on `workspace_path`/`workspace_mode`/`auth_epoch`/`session_epoch` drift, holds OS `fcntl.flock` write locks on `read_write` turns, and filters structured outgoing replies to canonical room members. `HostDaemon` preserves two-pass slug reservation and raw-path stripping, syncs 4 native App Chat drivers with sanitized `status` and `max_mode` clamping, and executes owner commands over race-free `timeout_sec` long-polling (`POST /api/v2/hosts/{host_id}/commands/poll`).
+   - **Stateless MCP & Launchd (`clients/mcp.py`, `clients/launchd.py`):** Strictly stateless 14-tool JSON-RPC 2.0 stdio MCP server ignoring `AGENT_BUS_BRIDGE_CONFIG`, paired with pure-stdlib `dev.agenthub.*` plist generation/lifecycle helpers and lazy-import `agent-hub` CLI commands (`setup-host`, `setup-worker`, `doctor`, `restart`).
 
 ## Key Conventions
 - **Separate from `process-monitor`:** Reuses hub/pairing/widget architecture without coupling Python messaging/control plane to Node/TS hardware telemetry.

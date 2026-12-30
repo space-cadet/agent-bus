@@ -1,6 +1,6 @@
 # Agent Hub v3 Architecture & Schema Spec (T14)
 
-*Updated: 2026-12-30 10:15:00 IST*
+*Updated: 2026-12-30 11:12:00 IST*
 
 Specification for the targeted Python backend and worker rewrite (`agent_hub/`), unifying storage, canonical identity/addressing, least-privilege read isolation, resilient long-running job execution, and OS-isolated workers behind `/api/v2/`.
 
@@ -54,15 +54,15 @@ agent_hub/
 ├── host/            # Mac host daemon (workspace scanner, ceiling, App Chats, host commands)
 ├── worker/          # Isolated worker runner (SSE consumer, lease renewal, error-class retry/cancel)
 ├── drivers/         # Pluggable adapters (codex.py, claude.py, agy.py, dotmail.py)
-└── clients/         # Zero-dep stdlib mcp.py and cli.py (never spawn bridges or hold locks)
+└── clients/         # Zero-dep stdlib http.py, mcp.py, launchd.py, and cli.py (never spawn bridges or hold locks)
 ```
 
-Focused MCP tool surface (with least-privilege scoping): `list_agents`, `list_projects`, `list_chats`, `get_chat`, `read_chat`, `post_message`, `check_inbox`, `get_job`, `cancel_job`, `claim_lock`, `release_lock`, `get_overview` (compact counts + attention only; telemetry moved to `/api/v2/telemetry`), and `get_help`.
+Focused 14-tool MCP surface (strictly stateless stdlib, least-privilege scoping, full `400 invalid_recipients` hint pass-through): `list_agents`, `list_projects`, `list_chats`, `get_chat`, `read_chat`, `post_message`, `check_inbox`, `search_messages`, `get_job`, `cancel_job`, `claim_lock`, `release_lock`, `get_overview` (compact counts + attention only; telemetry moved to `/api/v2/telemetry`), and `get_help`.
 
 ## 5. Phased Implementation & Cutover Plan
 
-- **Pre-step (live v2 band-aid):** Remove `AGENT_BUS_BRIDGE_CONFIG` from `~/.gemini/antigravity/mcp_config.json` so `dev.agentbus.neon.agent-bus` exclusively owns `neon@mac:room1`.
+- **Pre-step (live v2 band-aid, Complete 2026-12-30):** Removed `AGENT_BUS_BRIDGE_CONFIG` from `~/.gemini/antigravity/mcp_config.json` (valid JSON verified) so `dev.agentbus.neon.agent-bus` exclusively owns `neon@mac:room1` (matching `claude` and `codex`). Reload Antigravity Desktop / MCP to drop the old embedded process.
 - **Phase 1 — Control plane & migrator (Complete, 2026-12-30):** Scaffolded `pyproject.toml` + isolated `.venv` (`uv`, Python 3.13, `fastapi`, `uvicorn[standard]`, `pydantic`, `pytest`, `httpx`), `agent_hub/ulid.py`, `agent_hub/server/{config.py, migrations/0001_initial.sql, store.py, errors.py, events.py, auth.py, directory.py, projects.py, chats.py, router.py, jobs.py, workers.py, models.py, api.py, migrate_v2.py}`, and `agent_hub/clients/cli.py`. Verified contracts: `validate_worker_id` allows `@` (e.g. `neon@mac:room1`), dual `agenthub_session`/`agentbus_session` cookie + `X-Agent-Hub`/`X-Agent-Bus-Hub` CSRF cutover compatibility, `migrate_v2.py` deterministic timestamp+seed ULIDs + `legacy_source_key` idempotency + `session_secret` preservation, `tests_v3/` (`13` passing pytest tests), and unchanged v2 `tests/` (`72` passing unittest tests).
-- **Phase 2 — Workers, host & clients:** Build `agent_hub/worker/`, `host/`, and `clients/` (`mcp.py`, `cli.py`), porting battle-tested driver mechanics verbatim (`agy` sandbox & `SessionStart` hook, `codex` app-server quotas, `claude` CLI sessions, `fcntl.flock` write locks, App Chats, Dotmail 31m cooldown, Cloudflare `User-Agent`).
+- **Phase 2 — Workers, host & clients (Complete, 2026-12-30):** Added strictly zero-dependency stdlib `agent_hub/clients/{http.py, mcp.py, launchd.py}`, `agent_hub/drivers/{base.py, codex.py, claude.py, agy.py, dotmail.py, __init__.py}`, `agent_hub/worker/{workspaces.py, prompt.py, runner.py, __init__.py}`, and `agent_hub/host/{agy_sync.py, scanner.py, app_chats.py, daemon.py, __init__.py}`, plus Phase 2 `agent-hub` CLI commands (`mcp`, `host`, `worker run`, `dotmail {notify,client}`, `setup-host`, `setup-worker`, `doctor`, `restart`) with lazy server imports. Refined Phase 1 server contracts (`skipped` error class/state without noisy failure `system_event`, `worker_id` cancel routing and enriched `claim_next_job` payloads, sanitized per-app `status` in `host_app_chats`, and race-free `timeout_sec` long-polling on `POST /api/v2/hosts/{host_id}/commands/poll`). Verified `27/27` `tests_v3/` pytest tests (including zero-dep subprocess MCP check against `miniconda3` and `live_hub` E2E tests) and `72/72` v2 `tests/` unittest tests.
 - **Phase 3 — Compatibility & cutover:** Add `server/compat_v1.py`, dry-run migrate a VPS snapshot, cut over VPS systemd (`agent-hub.service`, `agent-hub-dotmail.service`) + Mac LaunchAgents (`dev.agenthub.*`), and refactor Web Hub onto `/api/v2/` with native ES modules (`hub/js/*.js`).
 - **Phase 4 — Android & acceptance:** Migrate Android (`android/`, `dev.agenthub.hub` + `agenthub://pair`) onto `/api/v2/`, execute end-to-end verification incorporating `T11d` (*TimesArrow → Section 10 review*), and remove `compat_v1.py`.
