@@ -1,4 +1,4 @@
-package dev.agentbus.hub
+package dev.agenthub.hub
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -63,17 +63,16 @@ class AppChatActivity : Activity() {
         fun getMessagesJson(): String = messagesJsonCache
 
         @JavascriptInterface
-        fun onReply(id: Int, from: String, subject: String) {
-            // Native app chats are linear follow-ups; focus composer cleanly.
+        fun onReply(messageId: String, seq: Int, from: String, subject: String) {
             runOnUiThread { input.requestFocus() }
         }
 
         @JavascriptInterface
-        fun onDeliveryTap(target: String, state: String, error: String) {}
+        fun onJobTap(jobId: String, agentId: String, state: String, detail: String) {}
 
         @JavascriptInterface
         fun onJsError(err: String) {
-            Log.e("AgentBusAppChat", err)
+            Log.e("AgentHubAppChat", err)
         }
     }
 
@@ -94,7 +93,6 @@ class AppChatActivity : Activity() {
             setBackgroundColor(getColor(R.color.app_bg))
         }
 
-        // Top header bar (matches ProjectActivity)
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -105,9 +103,7 @@ class AppChatActivity : Activity() {
             setPadding(Ui.dp(context, 6), 0, Ui.dp(context, 12), 0)
             setOnClickListener { finish() }
         }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleText = Ui.text(this, chatTitle, 15.5f, bold = true, maxLines = 1)
         val sub = listOfNotNull(
             prettyApp(appKey),
@@ -128,13 +124,12 @@ class AppChatActivity : Activity() {
         root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(View(this).apply { setBackgroundColor(getColor(R.color.app_border)) }, LinearLayout.LayoutParams(MATCH_PARENT, Ui.dp(this, 1)))
 
-        noteBanner = Ui.text(this, "Loading transcript from Mac host…", 11.5f, R.color.app_dim).apply {
+        noteBanner = Ui.text(this, "Loading transcript from host…", 11.5f, R.color.app_dim).apply {
             setBackgroundColor(getColor(R.color.app_card_alt))
             setPadding(Ui.dp(context, 12), Ui.dp(context, 6), Ui.dp(context, 12), Ui.dp(context, 6))
         }
         root.addView(noteBanner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // Full-screen WebView reusing ChatHtml (Markdown + KaTeX math + bubbles)
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#090f1d"))
             settings.javaScriptEnabled = true
@@ -143,7 +138,7 @@ class AppChatActivity : Activity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                     if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                        Log.e("AgentBusAppChat", "[JS ERROR] ${cm.message()}")
+                        Log.e("AgentHubAppChat", "[JS ERROR] ${cm.message()}")
                     }
                     return true
                 }
@@ -164,7 +159,6 @@ class AppChatActivity : Activity() {
         webView.loadDataWithBaseURL("https://quantumofgravity.com/", ChatHtml.TEMPLATE, "text/html", "UTF-8", null)
         root.addView(webView, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        // Sticky bottom composer
         root.addView(View(this).apply { setBackgroundColor(getColor(R.color.app_border)) }, LinearLayout.LayoutParams(MATCH_PARENT, Ui.dp(this, 1)))
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -254,14 +248,15 @@ class AppChatActivity : Activity() {
             val isUser = m.role == "user"
             val isTool = m.role == "tool"
             val o = JSONObject()
-                .put("id", idx + 1)
+                .put("messageId", "")
+                .put("seq", idx + 1)
                 .put("from", if (isUser) "deepak" else if (isTool) "tool" else assistantName)
                 .put("to", if (isUser) assistantName else "deepak")
-                .put("kind", if (isTool) "status" else if (isUser) "note" else "result")
+                .put("kind", if (isTool) "note" else if (isUser) "chat" else "result")
                 .put("subject", "")
                 .put("body", if (isTool) "```sh\n${m.text}\n```" else m.text)
                 .put("refs", JSONArray())
-                .put("deliveries", JSONArray())
+                .put("jobs", JSONArray())
                 .put("createdAt", "")
             arr.put(o)
         }
@@ -276,7 +271,7 @@ class AppChatActivity : Activity() {
     }
 
     private fun loadTranscript(scrollBottom: Boolean, force: Boolean) {
-        val cached = BusCache.loadCachedAppChat(applicationContext, hostId, appKey, chatId)
+        val cached = HubCache.loadCachedAppChat(applicationContext, hostId, appKey, chatId)
         if (cached != null) {
             messages = cached.messages
             statusNote = cached.note
@@ -289,25 +284,27 @@ class AppChatActivity : Activity() {
                 noteBanner.visibility = View.VISIBLE
                 return
             }
-            noteBanner.text = "Showing cached copy · checking Mac host…"
+            noteBanner.text = "Showing cached copy · checking host…"
             noteBanner.setTextColor(getColor(R.color.app_dim))
             noteBanner.visibility = View.VISIBLE
         } else {
-            noteBanner.text = "Loading transcript from Mac host…"
+            noteBanner.text = "Loading transcript from host…"
             noteBanner.setTextColor(getColor(R.color.app_dim))
             noteBanner.visibility = View.VISIBLE
         }
         Thread {
-            val res = AgentBusClient.appChatAction(
+            val res = AgentHubClient.runHostCommand(
                 applicationContext,
                 hostId,
-                JSONObject().put("app", appKey).put("action", "read").put("id", chatId),
+                appKey,
+                "read",
+                JSONObject().put("id", chatId),
             )
             runOnUiThread {
                 res.onSuccess { r ->
                     messages = r.messages
                     statusNote = r.note
-                    BusCache.saveCachedAppChat(
+                    HubCache.saveCachedAppChat(
                         applicationContext,
                         hostId,
                         appKey,
@@ -325,11 +322,7 @@ class AppChatActivity : Activity() {
                     }
                     pushMessagesToWebView(scrollBottom = scrollBottom)
                 }.onFailure { err ->
-                    if (cached != null) {
-                        noteBanner.text = "Offline / cached copy (${err.message})"
-                    } else {
-                        noteBanner.text = "Error: ${err.message}"
-                    }
+                    noteBanner.text = if (cached != null) "Offline / cached copy (${err.message})" else "Error: ${err.message}"
                     noteBanner.setTextColor(getColor(R.color.app_amber))
                     noteBanner.visibility = View.VISIBLE
                 }
@@ -345,15 +338,13 @@ class AppChatActivity : Activity() {
         noteBanner.text = "Sending to ${prettyApp(appKey)}…"
         noteBanner.setTextColor(getColor(R.color.app_dim))
         noteBanner.visibility = View.VISIBLE
-        val body = JSONObject()
-            .put("app", appKey)
-            .put("action", "send")
+        val payload = JSONObject()
             .put("id", chatId)
             .put("prompt", text)
             .put("mode", if (writeBox.isChecked) "read_write" else "read_only")
-        if (chatProject.isNotBlank()) body.put("project", chatProject)
+        if (chatProject.isNotBlank()) payload.put("project", chatProject)
         Thread {
-            val res = AgentBusClient.appChatAction(applicationContext, hostId, body)
+            val res = AgentHubClient.runHostCommand(applicationContext, hostId, appKey, "send", payload)
             runOnUiThread {
                 sendBtn.isEnabled = true
                 sendBtn.alpha = 1f
@@ -364,15 +355,7 @@ class AppChatActivity : Activity() {
                     if (r.reply.isNotBlank()) updated.add(AppChatMessage("assistant", r.reply))
                     messages = updated
                     chatUpdatedAt = System.currentTimeMillis() / 1000.0
-                    BusCache.saveCachedAppChat(
-                        applicationContext,
-                        hostId,
-                        appKey,
-                        chatId,
-                        messages,
-                        "",
-                        chatUpdatedAt,
-                    )
+                    HubCache.saveCachedAppChat(applicationContext, hostId, appKey, chatId, messages, "", chatUpdatedAt)
                     noteBanner.visibility = View.GONE
                     pushMessagesToWebView(scrollBottom = true)
                 }.onFailure { err ->
@@ -387,10 +370,13 @@ class AppChatActivity : Activity() {
 
     private fun sendStop() {
         Thread {
-            val res = AgentBusClient.appChatAction(
+            val res = AgentHubClient.runHostCommand(
                 applicationContext,
                 hostId,
-                JSONObject().put("app", appKey).put("action", "stop").put("id", chatId),
+                appKey,
+                "stop",
+                JSONObject().put("id", chatId),
+                timeoutMs = 20_000L,
             )
             runOnUiThread {
                 Toast.makeText(

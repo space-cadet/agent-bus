@@ -1,4 +1,4 @@
-package dev.agentbus.hub
+package dev.agenthub.hub
 
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,7 +8,7 @@ import android.view.View
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import dev.agentbus.hub.Ui.add
+import dev.agenthub.hub.Ui.add
 
 class SetupActivity : android.app.Activity() {
     private lateinit var info: TextView
@@ -33,12 +33,12 @@ class SetupActivity : android.app.Activity() {
             Alerts.requestPermission(this)
         }
 
-        val np = AgentBusClient.notifyPrefs(this)
+        val np = AgentHubClient.notifyPrefs(this)
         val masterSwitch = Switch(this).apply {
             text = "Enable notifications"
             isChecked = np.enabled
             setOnCheckedChangeListener { _, checked ->
-                AgentBusClient.setNotifyEnabled(this@SetupActivity, checked)
+                AgentHubClient.setNotifyEnabled(this@SetupActivity, checked)
                 categorySwitches.forEach { it.isEnabled = checked }
                 if (checked && !Alerts.hasPermission(this@SetupActivity)) {
                     Alerts.requestPermission(this@SetupActivity)
@@ -50,7 +50,7 @@ class SetupActivity : android.app.Activity() {
             text = label
             isChecked = initial
             isEnabled = np.enabled
-            setOnCheckedChangeListener { _, checked -> AgentBusClient.setNotifyPref(this@SetupActivity, prefKey, checked) }
+            setOnCheckedChangeListener { _, checked -> AgentHubClient.setNotifyPref(this@SetupActivity, prefKey, checked) }
             categorySwitches += this
         }
 
@@ -68,11 +68,9 @@ class SetupActivity : android.app.Activity() {
             add(permStatus, top = 4)
             add(grantBtn, top = 8)
             add(masterSwitch, top = 10)
-            add(categorySwitch("Blocked sessions", "notify_blocked", np.blocked), top = 6)
-            add(categorySwitch("Needs-input sessions", "notify_needs_input", np.needsInput), top = 4)
-            add(categorySwitch("Questions, handoffs & critiques", "notify_questions", np.questions), top = 4)
-            add(categorySwitch("All other unread messages", "notify_all_unread", np.allUnread), top = 4)
-            add(categorySwitch("Stale / unresponsive sessions", "notify_stale", np.stale), top = 4)
+            add(categorySwitch("Failed/timed-out jobs & auth alerts", "notify_job_failures", np.jobFailures), top = 6)
+            add(categorySwitch("Deferred / rate-limited jobs", "notify_job_deferred", np.jobDeferred), top = 4)
+            add(categorySwitch("Unread chats", "notify_unread_chats", np.unreadChats), top = 4)
         }, top = 12)
 
         col.add(Ui.card(this).apply {
@@ -80,7 +78,7 @@ class SetupActivity : android.app.Activity() {
             add(Ui.text(context, "Periodic sync runs every 15 minutes in the background. Enable Live mode for faster 15s updates.", 12f, R.color.app_dim), top = 4)
             add(liveSwitch, top = 10)
             add(Ui.button(context, "Refresh widget now") {
-                AgentBusWidgetProvider.requestRefresh(this@SetupActivity)
+                AgentHubWidgetProvider.requestRefresh(this@SetupActivity)
                 Toast.makeText(this@SetupActivity, "Refreshing…", Toast.LENGTH_SHORT).show()
             }, top = 12)
         }, top = 12)
@@ -103,12 +101,12 @@ class SetupActivity : android.app.Activity() {
     }
 
     private fun refresh() {
-        val st = AgentBusClient.state(this)
-        info.text = if (AgentBusClient.isPaired(this)) {
+        val st = AgentHubClient.state(this)
+        info.text = if (AgentHubClient.isPaired(this)) {
             "Server: ${st.serverUrl}\nDevice ID: ${st.deviceId}\nLast sync: ${if (st.lastSyncAt > 0) Ui.ago(System.currentTimeMillis() - st.lastSyncAt) else "never"}" +
                 (st.lastError?.let { "\nLast error: $it" } ?: "")
         } else {
-            "Not paired (default hub: ${AgentBusClient.DEFAULT_SERVER_URL}).\nOpen the web hub and click Pair device to get a single-use code."
+            "Not paired (default hub: ${AgentHubClient.DEFAULT_SERVER_URL}).\nOpen the web hub and click Pair phone to get a single-use code."
         }
         val granted = Alerts.hasPermission(this)
         permStatus.text = when {

@@ -23,17 +23,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- agentbus://pair?server=...&code=... from Hub's Pair device dialog. -->
+            <!-- agenthub://pair?url=...&code=... from Hub's Pair device dialog. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="agentbus" android:host="pair" />
+                <data android:scheme="agenthub" android:host="pair" />
             </intent-filter>
         </activity>
 
         <activity
-            android:name=".ProjectActivity"
+            android:name=".ChatActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <activity
@@ -48,7 +48,7 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver
-            android:name=".AgentBusWidgetProvider"
+            android:name=".AgentHubWidgetProvider"
             android:exported="true"
             android:label="@string/widget_name">
             <intent-filter>
@@ -65,7 +65,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Live Agent Bus monitor that refreshes the home-screen widget every 15 seconds while enabled." />
+                android:value="Live Agent Hub monitor that refreshes the home-screen widget every 15 seconds while enabled." />
         </service>
     </application>
 </manifest>

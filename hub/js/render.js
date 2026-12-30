@@ -82,6 +82,7 @@ export function fmtResetEta(ts) {
 export function fmtTokens(n) {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return '';
   const num = Number(n);
+  if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(num >= 10_000_000_000 ? 1 : 2)}B`;
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(num >= 10_000_000 ? 1 : 2)}M`;
   if (num >= 1_000) return `${(num / 1_000).toFixed(num >= 100_000 ? 0 : 1)}k`;
   return String(Math.round(num));

@@ -248,6 +248,24 @@
   word-break: break-all;
 }
 
+@media (max-width: 860px) {
+  .sidebar {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .sidebar .session-list {
+    overflow-y: visible;
+    flex: 0 0 auto;
+    min-height: 160px;
+  }
+  .sidebar .sidebar-foot {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
+    z-index: 2;
+  }
+}
+
 .brand-row {
   display: flex;
   align-items: center;

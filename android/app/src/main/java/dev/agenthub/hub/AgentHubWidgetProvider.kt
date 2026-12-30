@@ -1,4 +1,4 @@
-package dev.agentbus.hub
+package dev.agenthub.hub
 
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -7,7 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 
-class AgentBusWidgetProvider : AppWidgetProvider() {
+class AgentHubWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_REFRESH) {
@@ -30,17 +30,17 @@ class AgentBusWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        const val ACTION_REFRESH = "dev.agentbus.hub.REFRESH"
+        const val ACTION_REFRESH = "dev.agenthub.hub.REFRESH"
 
         fun refreshInBackground(app: Context, pending: BroadcastReceiver.PendingResult?) {
             Thread {
                 try {
-                    if (AgentBusClient.isPaired(app)) {
-                        AgentBusClient.fetchOverview(app).onSuccess { snap ->
+                    if (AgentHubClient.isPaired(app)) {
+                        AgentHubClient.fetchSnapshot(app).onSuccess { snap ->
                             Alerts.checkAndNotify(app, snap)
                             WidgetRenderer.updateAll(app, snap)
                         }.onFailure {
-                            WidgetRenderer.updateAll(app, BusCache.load(app))
+                            WidgetRenderer.updateAll(app, HubCache.load(app))
                         }
                     } else {
                         WidgetRenderer.updateAll(app, null)
@@ -52,7 +52,7 @@ class AgentBusWidgetProvider : AppWidgetProvider() {
         }
 
         fun requestRefresh(ctx: Context) {
-            ctx.sendBroadcast(Intent(ctx, AgentBusWidgetProvider::class.java).setAction(ACTION_REFRESH))
+            ctx.sendBroadcast(Intent(ctx, AgentHubWidgetProvider::class.java).setAction(ACTION_REFRESH))
         }
     }
 }

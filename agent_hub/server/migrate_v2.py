@@ -96,7 +96,7 @@ def _ensure_agent_row(
     kind: str = "agent",
     is_cloud: bool = False,
 ) -> None:
-    if agent_id in (OWNER_AGENT_ID, SYSTEM_AGENT_ID):
+    if agent_id in (OWNER_AGENT_ID, SYSTEM_AGENT_ID, "unknown"):
         return
     disp = agent_id.replace("-", " ").replace("_", " ").title()
     conn.execute(

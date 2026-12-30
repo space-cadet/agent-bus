@@ -1,6 +1,6 @@
 # Active Context — Agent Bus
 
-*Updated: 2026-12-30 17:00:00 IST*
+*Updated: 2026-12-31 02:56:00 IST*
 
 Current focus, task states, recent work and next steps are owned by the event
 store in `memory-bank-events/`. Load its generated
@@ -96,12 +96,15 @@ store in `memory-bank-events/`. Load its generated
   (folding `T11d` E2E verification into `T14`). Note: the live v2 pre-step is
   done (`AGENT_BUS_BRIDGE_CONFIG` removed from
   `~/.gemini/antigravity/mcp_config.json`; reload Desktop/MCP to drop the old
-  embedded bridge), T14 Phases 1–2 are committed and pushed (`b2fbb27`), and
-  Phase 3 Steps 1–3 (`compat_v1.py`, VPS snapshot dry-run migrator fixes +
-  deploy templates, zero-build native ES-module v3 Web Hub, and the SQLite
-  `3.51.0` WAL connect/close deadlock fix; `36/36` `tests_v3/` pytest) are
-  implemented locally and ready to commit before Stage 1 side-by-side VPS
-  deployment. See
+  embedded bridge), T14 Phases 1–2 (`b2fbb27`) and Phase 3 Steps 1–3 (`0b6b8db`)
+  are committed and pushed, Stage 2 cutover & legacy `/agent-bus/` cleanup are
+  complete (`https://quantumofgravity.com/agent-hub/` on `:8766` with migrated
+  `~/.agent-hub/hub.sqlite`, `agent-hub-dotmail.service`, all 4 Mac
+  `dev.agenthub.*` LaunchAgents online, and `~/.agent-bus/` kept as cold
+  rollback backup), and the Phase 4 Android v3 app (`dev.agenthub.hub`, `v3.0`,
+  `versionCode = 6`, `agenthub://pair`) is built, unit-tested, and installed
+  side-by-side on `CPH2661` via ADB. Local fixes + Android port are uncommitted
+  and ready to commit once verified. See
   [v3-architecture-spec.md](implementation-details/v3-architecture-spec.md).
 
 See [authentication](implementation-details/agent-authentication.md),

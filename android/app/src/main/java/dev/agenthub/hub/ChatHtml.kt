@@ -1,9 +1,10 @@
-package dev.agentbus.hub
+package dev.agenthub.hub
 
 /**
- * Generates the dark-mode chat stream HTML rendered inside ProjectActivity's WebView.
+ * Generates the dark-mode chat stream HTML rendered inside ChatActivity and AppChatActivity WebViews.
  * Renders Markdown (headings, bold/italic/strikethrough, code blocks, lists, blockquotes,
- * tables, and safe http(s) links), @mentions, and KaTeX 0.16.22 math with graceful fallback.
+ * tables, and safe http(s) links), @mentions, reply snippets, system_event notices,
+ * interactive v3 job chips, and KaTeX 0.16.22 math with graceful fallback.
  * All content is built strictly via DOM nodes (no innerHTML) and KaTeX trust:false.
  */
 object ChatHtml {
@@ -41,6 +42,18 @@ object ChatHtml {
     margin: 48px auto; text-align: center;
     color: var(--muted); font-size: 14px; max-width: 280px;
   }
+  .system-event {
+    align-self: center;
+    max-width: 92%;
+    font-size: 12px;
+    color: var(--muted);
+    background: rgba(17, 27, 49, 0.72);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 6px 10px;
+    text-align: center;
+  }
+  .system-event strong { color: var(--amber); }
   .row { display: flex; flex-direction: column; max-width: 94%; align-self: flex-start; }
   .row.mine { align-self: flex-end; align-items: flex-end; }
   .bubble {
@@ -68,6 +81,14 @@ object ChatHtml {
   .kind.result { color: var(--green); border-color: rgba(74,222,128,0.4); }
   .kind.instruction { color: var(--accent); border-color: rgba(96,165,250,0.4); }
   .kind.critique { color: var(--red); border-color: rgba(248,113,113,0.4); }
+  .kind.handoff { color: #c084fc; border-color: rgba(192,132,252,0.4); }
+  .reply-snippet {
+    font-size: 11.5px; color: var(--muted);
+    border-left: 2px solid var(--accent);
+    padding: 2px 7px; margin-bottom: 5px;
+    background: rgba(9, 15, 29, 0.4);
+    border-radius: 0 5px 5px 0;
+  }
   .subj { font-size: 13.5px; font-weight: 600; margin-bottom: 4px; color: var(--text); }
   .body { font-size: 14px; word-break: break-word; color: var(--soft); }
   .body > *:first-child { margin-top: 0; }
@@ -129,16 +150,17 @@ object ChatHtml {
     background: transparent; border: none; color: var(--accent);
     font-size: 11px; font-weight: 600; padding: 0;
   }
-  .deliv-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; padding: 0 4px; }
-  .deliv {
-    font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  .job-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; padding: 0 4px; }
+  .job {
+    font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
     border: 1px solid var(--border); color: var(--muted); background: var(--surface);
     cursor: pointer;
   }
-  .deliv.replied { color: var(--green); border-color: rgba(74,222,128,0.4); }
-  .deliv.processing, .deliv.delivered { color: var(--accent); border-color: rgba(96,165,250,0.4); }
-  .deliv.queued_offline, .deliv.sent { color: var(--amber); border-color: rgba(251,191,36,0.35); }
-  .deliv.failed { color: var(--red); border-color: rgba(248,113,113,0.5); }
+  .job.succeeded { color: var(--green); border-color: rgba(74,222,128,0.45); }
+  .job.claimed, .job.running { color: var(--accent); border-color: rgba(96,165,250,0.45); }
+  .job.queued, .job.deferred { color: var(--amber); border-color: rgba(251,191,36,0.4); }
+  .job.failed, .job.timed_out, .job.cancelled { color: var(--red); border-color: rgba(248,113,113,0.5); }
+  .job.skipped { color: var(--muted); border-color: var(--border); }
 </style>
 </head>
 <body>
@@ -174,7 +196,7 @@ object ChatHtml {
   }
 
   function appendMentions(parent, text) {
-    const re = /(^|\s)(@[a-z][a-z0-9_-]{1,31})\b/gi;
+    const re = /(^|\s)(@[a-z][a-z0-9._-]{1,31})\b/gi;
     let last = 0, m;
     while ((m = re.exec(text || '')) !== null) {
       const s = m.index + m[1].length;
@@ -264,7 +286,6 @@ object ChatHtml {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
 
-      // Fenced code block
       if (/^```/.test(line.trim())) {
         const codeLines = [];
         i++;
@@ -277,7 +298,6 @@ object ChatHtml {
         continue;
       }
 
-      // Display math $$ ... $$ or \[ ... \] (both single-line and multi-line)
       const trimmed = line.trim();
       if (trimmed.startsWith('$$')) {
         const rest = trimmed.slice(2);
@@ -338,14 +358,12 @@ object ChatHtml {
         continue;
       }
 
-      // Horizontal rule
       if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
         parent.append(el('hr', 'md-hr'));
         i++;
         continue;
       }
 
-      // Heading
       const hm = line.match(/^(#{1,6})\s+(.*)$/);
       if (hm) {
         const lvl = Math.min(4, hm[1].length);
@@ -356,7 +374,6 @@ object ChatHtml {
         continue;
       }
 
-      // Markdown table
       if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
         const headers = splitTableRow(line);
         i += 2;
@@ -380,7 +397,6 @@ object ChatHtml {
         continue;
       }
 
-      // Blockquote
       if (/^>\s?/.test(line)) {
         const qLines = [];
         while (i < lines.length && /^>\s?/.test(lines[i])) {
@@ -393,7 +409,6 @@ object ChatHtml {
         continue;
       }
 
-      // Unordered list
       if (/^\s*[-*+]\s+/.test(line)) {
         const ul = el('ul', 'md-list');
         while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
@@ -406,7 +421,6 @@ object ChatHtml {
         continue;
       }
 
-      // Ordered list
       if (/^\s*\d+\.\s+/.test(line)) {
         const ol = el('ol', 'md-list');
         while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -419,7 +433,6 @@ object ChatHtml {
         continue;
       }
 
-      // Paragraph (always consumes at least 1 line so the loop can never stall)
       const pLines = [];
       const startI = i;
       while (i < lines.length && lines[i].trim() && (i === startI || !isBlockStart(lines[i]))) {
@@ -440,16 +453,17 @@ object ChatHtml {
     }
   }
 
-  function fmtTime(iso) {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (isNaN(d.getTime())) return iso;
+  function fmtTime(val) {
+    if (!val && val !== 0) return '';
+    let d;
+    if (typeof val === 'number') {
+      if (val <= 0) return '';
+      d = new Date(val * 1000);
+    } else {
+      d = new Date(val);
+    }
+    if (isNaN(d.getTime())) return String(val);
     return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-  }
-
-  function fmtDeliveryState(state) {
-    if (state === 'queued_offline') return 'queued';
-    return String(state || 'sent').replace('_', ' ');
   }
 
   function isNearBottom() {
@@ -458,6 +472,16 @@ object ChatHtml {
 
   function renderSingleMessage(msg) {
     try {
+      if (String(msg.kind || '') === 'system_event') {
+        const subj = String(msg.subject || '').trim();
+        const card = el('div', 'system-event',
+          el('strong', '', subj ? (subj + ': ') : 'System: '),
+          document.createTextNode(String(msg.body || '')),
+          msg.createdAt ? document.createTextNode(' · ' + fmtTime(msg.createdAt)) : null
+        );
+        return { fallback: false, node: card };
+      }
+
       const mine = String(msg.from || '').toLowerCase() === 'deepak';
       const bodyStr = String(msg.body || '');
       const subjStr = String(msg.subject || '');
@@ -468,9 +492,10 @@ object ChatHtml {
           appendInline(subjEl, subjStr);
         } catch (err) {
           subjEl.textContent = subjStr;
-          reportJsError('Subject render fallback #' + msg.id + ': ' + err);
+          reportJsError('Subject render fallback #' + msg.seq + ': ' + err);
         }
       }
+      const replyEl = msg.replyToSnippet ? el('div', 'reply-snippet', String(msg.replyToSnippet)) : null;
       const bodyEl = el('div', 'body');
       let fallbackUsed = false;
       try {
@@ -478,7 +503,7 @@ object ChatHtml {
       } catch (err) {
         fallbackUsed = true;
         bodyEl.replaceChildren(el('pre', 'md-fallback', bodyStr));
-        reportJsError('Markdown fallback #' + msg.id + ': ' + err);
+        reportJsError('Markdown fallback #' + msg.seq + ': ' + err);
       }
       const refsEl = Array.isArray(msg.refs) && msg.refs.length
         ? el('div', 'refs', 'Refs: ' + msg.refs.join(', '))
@@ -487,20 +512,26 @@ object ChatHtml {
       reply.type = 'button';
       reply.onclick = () => {
         if (window.AndroidBridge && window.AndroidBridge.onReply) {
-          window.AndroidBridge.onReply(Number(msg.id) || 0, String(msg.from || ''), subjStr);
+          window.AndroidBridge.onReply(String(msg.messageId || ''), Number(msg.seq) || 0, String(msg.from || ''), subjStr);
         }
       };
-      const delivs = Array.isArray(msg.deliveries) ? msg.deliveries : [];
-      const delivStrip = delivs.length
-        ? el('div', 'deliv-strip', ...delivs.map((d) => {
-            const st = d.state || 'sent';
-            const target = d.agent || d.instance_id || '?';
-            const pill = el('span', 'deliv ' + st, target + ': ' + fmtDeliveryState(st));
+      const jobs = Array.isArray(msg.jobs) ? msg.jobs : [];
+      const jobStrip = jobs.length
+        ? el('div', 'job-strip', ...jobs.map((j) => {
+            const st = String(j.state || 'queued');
+            const agent = String(j.agent_id || '?');
+            const extra = j.progress_note || j.error_code || '';
+            const label = '@' + agent + ': ' + st.replace('_', ' ') + (extra ? ' · ' + extra : '');
+            const pill = el('span', 'job ' + st, label);
             pill.setAttribute('role', 'button');
-            if (d.error) pill.title = d.error;
             pill.onclick = () => {
-              if (window.AndroidBridge && window.AndroidBridge.onDeliveryTap) {
-                window.AndroidBridge.onDeliveryTap(String(target), String(st), String(d.error || ''));
+              if (window.AndroidBridge && window.AndroidBridge.onJobTap) {
+                window.AndroidBridge.onJobTap(
+                  String(j.job_id || ''),
+                  agent,
+                  st,
+                  String(j.detail || j.error_message || j.cancel_reason || j.progress_note || '')
+                );
               }
             };
             return pill;
@@ -511,26 +542,27 @@ object ChatHtml {
         node: el('div', 'row' + (mine ? ' mine' : ''),
           el('div', 'bubble',
             el('div', 'meta',
-              el('span', 'author', String(msg.from || '?')),
+              el('span', 'author', mine ? 'You' : '@' + String(msg.from || '?')),
               el('span', '', '→ ' + String(msg.to || '')),
-              el('span', 'kind ' + String(msg.kind || 'note'), String(msg.kind || 'note')),
-              el('span', '', '#' + String(msg.id || '?'))
+              el('span', 'kind ' + String(msg.kind || 'chat'), String(msg.kind || 'chat')),
+              el('span', '', '#' + String(msg.seq || '?'))
             ),
+            replyEl,
             subjEl,
             bodyEl,
             refsEl
           ),
-          delivStrip,
+          jobStrip,
           el('div', 'foot', el('span', '', fmtTime(msg.createdAt)), reply)
         ),
       };
     } catch (err) {
-      reportJsError('Message row fallback #' + (msg && msg.id) + ': ' + err);
+      reportJsError('Message row fallback #' + (msg && msg.seq) + ': ' + err);
       return {
         fallback: true,
         node: el('div', 'row',
           el('div', 'bubble',
-            el('div', 'meta', el('span', 'author', String((msg && msg.from) || '?')), el('span', '', '#' + String((msg && msg.id) || '?'))),
+            el('div', 'meta', el('span', 'author', String((msg && msg.from) || '?')), el('span', '', '#' + String((msg && msg.seq) || '?'))),
             el('div', 'body', el('pre', 'md-fallback', String((msg && msg.body) || '')))
           )
         ),
@@ -580,7 +612,6 @@ object ChatHtml {
     }
   };
 
-  // Load KaTeX asynchronously so offline/slow CDN can never block initial chat rendering.
   function loadKatexAsync() {
     try {
       const css = document.createElement('link');

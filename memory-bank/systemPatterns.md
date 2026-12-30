@@ -1,6 +1,6 @@
 # System Patterns — Agent Bus
 
-*Updated: 2026-12-30 17:00:00 IST*
+*Updated: 2026-12-31 02:45:00 IST*
 
 ## Architecture Overview
 1. **Messaging and API (`agent_bus_mcp.py`, `v2.0.0`):**

@@ -18,7 +18,7 @@ from agent_hub.server.projects import (
     min_workspace_mode,
     validate_slug,
 )
-from agent_hub.server.store import HubStore
+from agent_hub.server.store import OWNER_PRINCIPAL_ID, HubStore
 from agent_hub.ulid import new_ulid
 
 MEMBERSHIP_MODES = ("inherit", "custom", "all")
@@ -69,9 +69,10 @@ class ChatService:
         ]
         last_read_seq = 0
         if principal is not None:
+            cursor_pid = OWNER_PRINCIPAL_ID if principal.is_owner else principal.principal_id
             rc = conn.execute(
                 "SELECT last_read_seq FROM read_cursors WHERE principal_id = ? AND chat_id = ?",
-                (principal.principal_id, cid),
+                (cursor_pid, cid),
             ).fetchone()
             if rc:
                 last_read_seq = int(rc["last_read_seq"] or 0)
@@ -538,17 +539,18 @@ class ChatService:
             if not crow:
                 raise ApiError(404, "chat_not_found", f"Chat not found: {chat_id}")
             clamped = max(0, min(int(seq), int(crow["last_seq"] or 0)))
+            cursor_pid = OWNER_PRINCIPAL_ID if principal.is_owner else principal.principal_id
             conn.execute(
                 """INSERT INTO read_cursors(principal_id, chat_id, last_read_seq, updated_at)
                    VALUES (?, ?, ?, ?)
                    ON CONFLICT(principal_id, chat_id) DO UPDATE SET
                      last_read_seq = MAX(read_cursors.last_read_seq, excluded.last_read_seq),
                      updated_at = excluded.updated_at""",
-                (principal.principal_id, chat_id, clamped, now),
+                (cursor_pid, chat_id, clamped, now),
             )
             cur_seq = conn.execute(
                 "SELECT last_read_seq FROM read_cursors WHERE principal_id = ? AND chat_id = ?",
-                (principal.principal_id, chat_id),
+                (cursor_pid, chat_id),
             ).fetchone()[0]
         return {"ok": True, "chat_id": chat_id, "last_read_seq": int(cur_seq)}
 

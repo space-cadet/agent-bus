@@ -91,10 +91,31 @@ function updateAttentionButton() {
   btn.textContent = `${count} Attention`;
 }
 
+function updateNavBadges() {
+  const projBadge = document.getElementById('nav-projects-badge');
+  if (projBadge) projBadge.textContent = String(state.projects.filter((p) => !p.archived).length);
+  const agentsBadge = document.getElementById('nav-agents-badge');
+  if (agentsBadge) agentsBadge.textContent = String((state.telemetry?.workers || []).filter((w) => w.online).length);
+  const appsBadge = document.getElementById('nav-apps-badge');
+  if (appsBadge) {
+    let appTotal = 0;
+    for (const h of state.appChats?.hosts || []) {
+      const apps = h?.data?.apps || {};
+      for (const list of Object.values(apps)) {
+        if (Array.isArray(list)) appTotal += list.length;
+      }
+    }
+    appsBadge.textContent = String(appTotal);
+  }
+  const locksBadge = document.getElementById('nav-locks-badge');
+  if (locksBadge) locksBadge.textContent = String((state.locks || []).length);
+}
+
 function renderAll({ background = false } = {}) {
   renderAgentsStrip(ctx);
   renderChatList(ctx);
   updateAttentionButton();
+  updateNavBadges();
   const activeEl = document.activeElement;
   if (state.view === 'chat') {
     renderChatFeed(ctx);

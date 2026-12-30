@@ -15,7 +15,7 @@ from agent_hub.server.directory import DirectoryService
 from agent_hub.server.errors import ApiError
 from agent_hub.server.events import EventHub, record_event
 from agent_hub.server.projects import effective_members_for_chat, enqueue_workspace_cap
-from agent_hub.server.store import OWNER_AGENT_ID, SYSTEM_AGENT_ID, HubStore
+from agent_hub.server.store import OWNER_AGENT_ID, OWNER_PRINCIPAL_ID, SYSTEM_AGENT_ID, HubStore
 from agent_hub.ulid import new_ulid
 
 VALID_MESSAGE_KINDS = {
@@ -236,13 +236,14 @@ class RouterService:
                 (next_seq, now, now, chat_id),
             )
             # Advance sender's own read cursor to this message seq
+            cursor_pid = OWNER_PRINCIPAL_ID if principal.is_owner else principal.principal_id
             conn.execute(
                 """INSERT INTO read_cursors(principal_id, chat_id, last_read_seq, updated_at)
                    VALUES (?, ?, ?, ?)
                    ON CONFLICT(principal_id, chat_id) DO UPDATE SET
                      last_read_seq = MAX(read_cursors.last_read_seq, excluded.last_read_seq),
                      updated_at = excluded.updated_at""",
-                (principal.principal_id, chat_id, next_seq, now),
+                (cursor_pid, chat_id, next_seq, now),
             )
             project_id = chat_row["project_id"]
             msg_row = conn.execute("SELECT * FROM messages WHERE message_id = ?", (message_id,)).fetchone()

@@ -1,4 +1,4 @@
-package dev.agentbus.hub
+package dev.agenthub.hub
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
@@ -20,22 +20,21 @@ object WidgetRenderer {
     private const val DIM = 0xFF94A3B8.toInt()
     private const val TEXT = 0xFFF8FAFC.toInt()
 
-    private fun stateColor(state: String, stale: Boolean): Int = when {
-        state == "blocked" -> RED
-        state == "paused" -> AMBER
-        stale -> DIM
-        state == "working" -> GREEN
-        else -> ACCENT
+    private fun workerColor(w: WorkerInfo): Int = when {
+        w.authRequired -> RED
+        !w.online -> DIM
+        w.state == "busy" -> ACCENT
+        else -> GREEN
     }
 
-    fun updateAll(ctx: Context, snap: OverviewSnapshot? = BusCache.load(ctx)) {
+    fun updateAll(ctx: Context, snap: HubSnapshot? = HubCache.load(ctx)) {
         val mgr = AppWidgetManager.getInstance(ctx)
-        val ids = mgr.getAppWidgetIds(ComponentName(ctx, AgentBusWidgetProvider::class.java))
+        val ids = mgr.getAppWidgetIds(ComponentName(ctx, AgentHubWidgetProvider::class.java))
         if (ids.isEmpty()) return
         for (id in ids) mgr.updateAppWidget(id, build(ctx, snap, id, mgr))
     }
 
-    private fun build(ctx: Context, snap: OverviewSnapshot?, id: Int, mgr: AppWidgetManager): RemoteViews {
+    private fun build(ctx: Context, snap: HubSnapshot?, id: Int, mgr: AppWidgetManager): RemoteViews {
         if (Build.VERSION.SDK_INT >= 31) {
             return RemoteViews(
                 mapOf(
@@ -57,9 +56,9 @@ object WidgetRenderer {
         return render(ctx, snap, rows)
     }
 
-    private fun render(ctx: Context, snap: OverviewSnapshot?, maxRows: Int): RemoteViews {
+    private fun render(ctx: Context, snap: HubSnapshot?, maxRows: Int): RemoteViews {
         val v = RemoteViews(ctx.packageName, R.layout.widget_compact)
-        val paired = AgentBusClient.isPaired(ctx)
+        val paired = AgentHubClient.isPaired(ctx)
         val live = LiveHubService.running
 
         v.setTextViewText(R.id.btn_live, if (live) "● LIVE" else "○ LIVE")
@@ -72,7 +71,7 @@ object WidgetRenderer {
         v.setOnClickPendingIntent(R.id.root, openPi)
 
         val refreshPi = PendingIntent.getBroadcast(
-            ctx, 2, Intent(ctx, AgentBusWidgetProvider::class.java).setAction(AgentBusWidgetProvider.ACTION_REFRESH),
+            ctx, 2, Intent(ctx, AgentHubWidgetProvider::class.java).setAction(AgentHubWidgetProvider.ACTION_REFRESH),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         v.setOnClickPendingIntent(R.id.btn_refresh, refreshPi)
@@ -85,7 +84,7 @@ object WidgetRenderer {
 
         if (!paired) {
             v.setTextViewText(R.id.updated, "Not paired")
-            v.setTextViewText(R.id.counts_line, "Tap to connect to Agent Bus Hub")
+            v.setTextViewText(R.id.counts_line, "Tap to pair with Agent Hub")
             v.setViewVisibility(R.id.alert_line, View.GONE)
             v.removeAllViews(R.id.session_rows)
             return v
@@ -99,51 +98,58 @@ object WidgetRenderer {
             return v
         }
 
-        val err = AgentBusClient.state(ctx).lastError
+        val err = AgentHubClient.state(ctx).lastError
         val stamp = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(snap.receivedAt))
         v.setTextViewText(R.id.updated, if (err != null) "$stamp · offline" else stamp)
         v.setTextColor(R.id.updated, if (err != null) AMBER else DIM)
 
         val c = snap.counts
-        val onlineAgents = snap.connectedAgents.count { it.online }
-        val countText = listOf(
-            if (onlineAgents > 0) "$onlineAgents live" else null,
-            "${c.activeSessions} active",
-            if (c.blockedSessions > 0) "${c.blockedSessions} blocked" else null,
-            if (c.needsInput > 0) "${c.needsInput} input" else null,
+        val countText = listOfNotNull(
+            if (c.onlineWorkers > 0) "${c.onlineWorkers} live" else null,
+            if (c.activeJobs > 0) "${c.activeJobs} active" else null,
+            if (c.attentionCount > 0) "${c.attentionCount} attn" else null,
             "${c.unread} unread",
-        ).filterNotNull().joinToString(" · ")
+        ).joinToString(" · ")
         v.setTextViewText(R.id.counts_line, countText)
-        v.setTextColor(R.id.counts_line, when {
-            c.blockedSessions > 0 -> RED
-            c.needsInput > 0 -> AMBER
-            else -> TEXT
-        })
+        v.setTextColor(
+            R.id.counts_line,
+            when {
+                c.attentionCount > 0 -> AMBER
+                else -> TEXT
+            }
+        )
 
         val alert = snap.attention.firstOrNull()
         if (alert != null) {
             v.setViewVisibility(R.id.alert_line, View.VISIBLE)
-            v.setTextViewText(R.id.alert_line, "${alert.severity.uppercase()} · ${alert.project} · ${alert.agent}: ${alert.title}")
-            v.setTextColor(R.id.alert_line, if (alert.severity == "blocked") RED else AMBER)
+            val errSuffix = if (alert.errorClass.isNotBlank()) " (${alert.errorClass})" else ""
+            v.setTextViewText(R.id.alert_line, "${alert.state.uppercase()} · @${alert.agentId}$errSuffix")
+            v.setTextColor(R.id.alert_line, if (alert.state == "failed" || alert.state == "timed_out") RED else AMBER)
         } else {
             v.setViewVisibility(R.id.alert_line, View.GONE)
         }
 
         v.removeAllViews(R.id.session_rows)
         if (maxRows > 0) {
-            for (s in snap.sessions.take(maxRows)) {
+            for (w in snap.workers.take(maxRows)) {
+                val stateLabel = when {
+                    w.authRequired -> "AUTH"
+                    !w.online -> "OFF"
+                    w.state == "busy" -> "BUSY"
+                    else -> "IDLE"
+                }
                 val row = RemoteViews(ctx.packageName, R.layout.widget_session).apply {
-                    setTextViewText(R.id.session_name, s.label.ifBlank { s.sessionId })
-                    setTextColor(R.id.session_name, if (s.stale) DIM else TEXT)
-                    setTextViewText(R.id.session_detail, listOf(s.agent, s.project, s.task.ifBlank { s.summary }).filter { it.isNotBlank() }.joinToString(" · "))
-                    setTextViewText(R.id.session_state, if (s.needsInput && s.state != "blocked") "INPUT" else s.state.uppercase())
-                    setTextColor(R.id.session_state, stateColor(s.state, s.stale))
+                    setTextViewText(R.id.session_name, "@${w.agentId} · ${w.location}")
+                    setTextColor(R.id.session_name, if (!w.online) DIM else TEXT)
+                    setTextViewText(R.id.session_detail, w.workerId)
+                    setTextViewText(R.id.session_state, stateLabel)
+                    setTextColor(R.id.session_state, workerColor(w))
                 }
                 v.addView(R.id.session_rows, row)
             }
-            if (snap.sessions.size > maxRows) {
+            if (snap.workers.size > maxRows) {
                 v.addView(R.id.session_rows, RemoteViews(ctx.packageName, R.layout.widget_more).apply {
-                    setTextViewText(R.id.more, "+${snap.sessions.size - maxRows} more in app")
+                    setTextViewText(R.id.more, "+${snap.workers.size - maxRows} more in app")
                 })
             }
         }

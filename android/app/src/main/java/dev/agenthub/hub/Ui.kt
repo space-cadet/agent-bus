@@ -1,4 +1,4 @@
-package dev.agentbus.hub
+package dev.agenthub.hub
 
 import android.app.Activity
 import android.content.Context

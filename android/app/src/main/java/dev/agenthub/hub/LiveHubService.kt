@@ -1,4 +1,4 @@
-package dev.agentbus.hub
+package dev.agenthub.hub
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -34,8 +34,8 @@ class LiveHubService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             if (paused) return
-            if (AgentBusClient.isPaired(this@LiveHubService)) {
-                AgentBusClient.fetchOverview(this@LiveHubService).onSuccess { snap ->
+            if (AgentHubClient.isPaired(this@LiveHubService)) {
+                AgentHubClient.fetchSnapshot(this@LiveHubService).onSuccess { snap ->
                     Alerts.checkAndNotify(this@LiveHubService, snap)
                     WidgetRenderer.updateAll(this@LiveHubService, snap)
                     getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notification(snap))
@@ -47,15 +47,15 @@ class LiveHubService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        thread = HandlerThread("agentbus-live").also { it.start() }
+        thread = HandlerThread("agenthub-live").also { it.start() }
         handler = Handler(thread.looper)
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Live Agent Bus", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
+            NotificationChannel(CHANNEL, "Live Agent Hub", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
         )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val n = notification(BusCache.load(this))
+        val n = notification(HubCache.load(this))
         if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(NOTIF_ID, n)
 
@@ -98,7 +98,7 @@ class LiveHubService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun notification(snap: OverviewSnapshot?): Notification {
+    private fun notification(snap: HubSnapshot?): Notification {
         val stopPi = PendingIntent.getService(
             this, 10, Intent(this, LiveHubService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
         )
@@ -106,11 +106,11 @@ class LiveHubService : Service() {
             this, 11, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         val text = snap?.counts?.let {
-            "${it.activeSessions} active · ${it.blockedSessions} blocked · ${it.needsInput} input · ${it.unread} unread"
+            "${it.onlineWorkers} live · ${it.activeJobs} active · ${it.attentionCount} attn · ${it.unread} unread"
         } ?: "Connected"
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("Agent Bus Live")
+            .setContentTitle("Agent Hub Live")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -120,10 +120,10 @@ class LiveHubService : Service() {
     }
 
     companion object {
-        const val ACTION_TOGGLE = "dev.agentbus.hub.TOGGLE_LIVE"
-        const val ACTION_STOP = "dev.agentbus.hub.STOP_LIVE"
+        const val ACTION_TOGGLE = "dev.agenthub.hub.TOGGLE_LIVE"
+        const val ACTION_STOP = "dev.agenthub.hub.STOP_LIVE"
         private const val CHANNEL = "live"
-        private const val NOTIF_ID = 52
+        private const val NOTIF_ID = 53
         private const val INTERVAL_MS = 15_000L
         @Volatile var running = false
     }

@@ -22,7 +22,7 @@
                 android:id="@+id/title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Agent Bus"
+                android:text="Agent Hub"
                 android:textColor="#F8FAFC"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -65,7 +65,7 @@
         android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Tap to pair with Agent Bus Hub"
+        android:text="Tap to pair with Agent Hub"
         android:textColor="#E2E8F0"
         android:textSize="12sp"
         android:textStyle="bold" />
